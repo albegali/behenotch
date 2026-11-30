@@ -265,10 +265,15 @@ Click the field first: BeheNotch takes keyboard focus on click. Then press <kbd>
 
 ```bash
 cargo build              # debug build
-cargo test               # unit tests (transcription protocol, turns, usage, audio, files…)
+cargo test               # ~135 tests, ~30 s: every module and every tab, headless (egui_kittest)
+cargo llvm-cov --summary-only   # coverage (cargo install cargo-llvm-cov; rustup component add llvm-tools-preview)
 cargo build --release    # optimised build
 ./target/debug/behenotch --screenshot shot.png --tab transcribe   # render one tab with sample data to a PNG
 ```
+
+Tests never touch the real Mac: under `cargo test`, `crate::mac` is the fake in
+`src/mac_fake.rs` (it records calls such as "open URL" or "write Keychain" instead of doing
+them), network code talks to a local test server, and settings go to a temporary folder.
 
 ### Two copies: DEV and Applications
 
@@ -288,6 +293,7 @@ src/
   calendar.rs  feed.rs  todo.rs  media.rs  weather.rs  shots.rs  clipboard.rs
   bundle.rs        app bundle, icon, DEV/Applications copies
   mac.rs           Rust wrappers for the native layer
+  mac_fake.rs      test double of mac.rs used by `cargo test` (no Keychain, clipboard, AppKit or other apps)
 native/
   bridge.m         window, EventKit, pasteboard, Keychain, notifications, Vision, ScreenCaptureKit
   audio.m          microphone, system-audio tap, mic users, sleep/lock, shortcut

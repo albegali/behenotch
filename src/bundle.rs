@@ -37,8 +37,19 @@ pub fn variant() -> Variant {
 }
 
 pub fn is_dev() -> bool {
+    #[cfg(test)]
+    if TEST_PROD.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     variant() == Variant::Dev
 }
+
+/// Tests: behave as the Applications copy (`is_dev()` false).
+#[cfg(test)]
+pub static TEST_PROD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tests: behave as if running from an app bundle (`is_bundled()` true).
+#[cfg(test)]
+pub static TEST_BUNDLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn name() -> &'static str {
     if is_dev() {
@@ -57,6 +68,11 @@ pub fn dev_bundle_path() -> PathBuf {
 pub const BUILT: &str = env!("BEHENOTCH_BUILT");
 
 /// Is the Applications copy running right now?
+#[cfg(test)]
+pub fn prod_running() -> bool {
+    tests::PROD_RUNNING.load(std::sync::atomic::Ordering::Relaxed)
+}
+#[cfg(not(test))]
 pub fn prod_running() -> bool {
     std::process::Command::new("/usr/bin/pgrep")
         .args(["-f", "/Applications/BeheNotch.app/Contents/MacOS/behenotch"])
@@ -72,6 +88,10 @@ pub fn running_bundle() -> Option<PathBuf> {
 }
 
 pub fn is_bundled() -> bool {
+    #[cfg(test)]
+    if TEST_BUNDLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
     running_bundle().is_some()
 }
 
@@ -142,17 +162,33 @@ fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Start a program that keeps running on its own (open an app, stop a copy). Tests record
+/// the call instead.
+#[cfg(not(test))]
+fn launch(cmd: &str, args: &[&str]) -> Result<(), String> {
+    run(cmd, args)
+}
+#[cfg(test)]
+fn launch(cmd: &str, args: &[&str]) -> Result<(), String> {
+    tests::LAUNCHED.lock().unwrap().push(format!("{cmd} {}", args.join(" ")));
+    Ok(())
+}
+
 /// Build the app bundle at `dest` from the running program, as the DEV or the Applications copy.
 pub fn make_bundle(dest: &Path, v: Variant) -> Result<(), String> {
+    make_bundle_from(&newest_build(), dest, v)
+}
+
+/// Build the app bundle at `dest` around the program `exe`.
+fn make_bundle_from(exe: &Path, dest: &Path, v: Variant) -> Result<(), String> {
     let dev = v == Variant::Dev;
-    let exe = newest_build();
     let tmp = std::env::temp_dir().join(format!("behenotch-bundle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let app = tmp.join(format!("{}.app", if dev { DEV_NAME } else { APP_NAME }));
     let contents = app.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(contents.join("Resources")).map_err(|e| e.to_string())?;
-    std::fs::copy(&exe, contents.join("MacOS/behenotch")).map_err(|e| e.to_string())?;
+    std::fs::copy(exe, contents.join("MacOS/behenotch")).map_err(|e| e.to_string())?;
     let plist_text = if dev {
         INFO_PLIST
             .replace(&format!("<string>{PROD_ID}</string>"), &format!("<string>{DEV_ID}</string>"))
@@ -165,11 +201,12 @@ pub fn make_bundle(dest: &Path, v: Variant) -> Result<(), String> {
     // Icon set → .icns
     let set = tmp.join("AppIcon.iconset");
     std::fs::create_dir_all(&set).map_err(|e| e.to_string())?;
-    let big = app_icon_for(1024, dev);
+    let big = big_icon(dev);
     for s in [16u32, 32, 128, 256, 512] {
         for (scale, suffix) in [(1u32, ""), (2, "@2x")] {
             let px = s * scale;
-            let img = image::imageops::resize(&big, px, px, FilterType::Lanczos3);
+            // (Tests build many bundles in a debug build: a cheaper filter keeps them fast.)
+            let img = image::imageops::resize(&big, px, px, if cfg!(test) { FilterType::Nearest } else { FilterType::Lanczos3 });
             img.save(set.join(format!("icon_{s}x{s}{suffix}.png"))).map_err(|e| e.to_string())?;
         }
     }
@@ -187,6 +224,22 @@ pub fn make_bundle(dest: &Path, v: Variant) -> Result<(), String> {
     // Mark the bundle's program as made now, so it never looks older than the build it came from.
     let _ = run("/usr/bin/touch", &[dest.join("Contents/MacOS/behenotch").to_str().unwrap_or("")]);
     Ok(())
+}
+
+/// The 1024-pixel icon the icon set is made from (tests compute it once).
+fn big_icon(dev: bool) -> RgbaImage {
+    #[cfg(test)]
+    {
+        static C: std::sync::OnceLock<(RgbaImage, RgbaImage)> = std::sync::OnceLock::new();
+        let c = C.get_or_init(|| (app_icon_for(1024, false), app_icon_for(1024, true)));
+        if dev {
+            c.1.clone()
+        } else {
+            c.0.clone()
+        }
+    }
+    #[cfg(not(test))]
+    app_icon_for(1024, dev)
 }
 
 fn modified(p: &Path) -> Option<std::time::SystemTime> {
@@ -214,32 +267,42 @@ pub fn newest_build() -> PathBuf {
 /// itself from it, starts the new copy and returns true (the caller then exits).
 pub fn refresh_dev_app() -> bool {
     let Some(app) = running_bundle() else { return false };
-    if !is_dev() || app != dev_bundle_path() {
+    let me = std::env::current_exe().unwrap_or_default();
+    refresh_dev_app_with(&app, &dev_bundle_path(), &me, &newest_build())
+}
+
+/// `refresh_dev_app` for the bundle `app` (running `me`), given the DEV bundle's place and
+/// the newest build.
+fn refresh_dev_app_with(app: &Path, dev_path: &Path, me: &Path, newest: &Path) -> bool {
+    if !is_dev() || app != dev_path {
         return false;
     }
-    let me = std::env::current_exe().unwrap_or_default();
-    let newest = newest_build();
     if newest == me {
         return false;
     }
     // Older than this program by more than a few seconds means it really is newer code.
-    match (modified(&newest), modified(&me)) {
+    match (modified(newest), modified(me)) {
         (Some(a), Some(b)) if a > b + std::time::Duration::from_secs(2) => {}
         _ => return false,
     }
-    if make_bundle(&app, Variant::Dev).is_err() {
+    if make_bundle_from(newest, app, Variant::Dev).is_err() {
         return false;
     }
-    let _ = std::process::Command::new("/usr/bin/open").args(["-n", app.to_str().unwrap_or("")]).status();
+    let _ = launch("/usr/bin/open", &["-n", app.to_str().unwrap_or("")]);
     true
 }
 
 /// Replace BeheNotch in Applications with the newest build and restart it there, taking
 /// this copy's settings along. This copy keeps running.
 pub fn update_applications(settings_dir: &Path) -> Result<(), String> {
-    let _ = std::process::Command::new("/usr/bin/pkill").args(["-f", "/Applications/BeheNotch.app/Contents/MacOS/behenotch"]).status();
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    make_bundle(Path::new(INSTALL_PATH), Variant::Prod)?;
+    update_applications_at(settings_dir, Path::new(INSTALL_PATH), &newest_build())
+}
+
+/// `update_applications` installing the program `exe` at `install`.
+fn update_applications_at(settings_dir: &Path, install: &Path, exe: &Path) -> Result<(), String> {
+    let _ = launch("/usr/bin/pkill", &["-f", &format!("{}/Contents/MacOS/behenotch", install.display())]);
+    std::thread::sleep(std::time::Duration::from_millis(if cfg!(test) { 1 } else { 400 }));
+    make_bundle_from(exe, install, Variant::Prod)?;
     // Same settings in both copies (sign-ins and keys stay per copy, in the Keychain).
     if let Some(base) = settings_dir.parent() {
         let prod = base.join("BeheNotch");
@@ -248,13 +311,176 @@ pub fn update_applications(settings_dir: &Path) -> Result<(), String> {
             let _ = std::fs::copy(settings_dir.join("settings.json"), prod.join("settings.json"));
         }
     }
-    run("/usr/bin/open", &["-n", INSTALL_PATH])
+    launch("/usr/bin/open", &["-n", install.to_str().unwrap_or("")])
 }
 
 /// Build the DEV app (with its own permissions), open it, and quit this bare copy.
 pub fn open_dev_app() -> Result<(), String> {
-    let dest = dev_bundle_path();
-    make_bundle(&dest, Variant::Dev)?;
-    run("/usr/bin/open", &["-n", dest.to_str().unwrap_or("")])?;
+    start_dev_app(&dev_bundle_path(), &newest_build())?;
     std::process::exit(0);
+}
+
+/// Build the DEV app at `dest` around `exe` and open it.
+fn start_dev_app(dest: &Path, exe: &Path) -> Result<(), String> {
+    make_bundle_from(exe, dest, Variant::Dev)?;
+    launch("/usr/bin/open", &["-n", dest.to_str().unwrap_or("")])
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+
+    /// Tests: is "the Applications copy" running (instead of asking pgrep)?
+    pub(crate) static PROD_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Programs `launch` would have started.
+    pub(crate) static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// make_bundle uses one scratch folder per process: one build at a time.
+    static BUILD: Mutex<()> = Mutex::new(());
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bn-bundle-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A small real program to put in the bundle (codesign needs a Mach-O file).
+    fn small_exe(d: &Path, name: &str, age_secs: u64) -> PathBuf {
+        let p = d.join(name);
+        std::fs::copy("/usr/bin/true", &p).unwrap();
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        p
+    }
+
+    #[test]
+    fn icon_is_a_rounded_square_with_a_dev_band() {
+        let i = app_icon(64);
+        assert_eq!(i.dimensions(), (64, 64));
+        assert_eq!(i.get_pixel(0, 0)[3], 0, "transparent margin");
+        assert_eq!(i.get_pixel(32, 32)[3], 255, "opaque centre");
+        let dev = app_icon_for(64, true);
+        let prod = app_icon_for(64, false);
+        assert_eq!(prod, i);
+        assert_ne!(dev, prod);
+        assert!(dev.pixels().any(|p| p.0 == [214, 170, 96, p[3]] && p[3] > 0), "gold band on the DEV icon");
+        assert_eq!(lum(&Rgba([10, 20, 30, 255])), (30 + 120 + 30) / 10);
+    }
+
+    #[test]
+    fn which_copy_is_running() {
+        let _g = crate::mac::fake::serial();
+        // Tests don't run from a bundle: the DEV copy, not bundled.
+        assert_eq!(variant(), Variant::Dev);
+        assert!(running_bundle().is_none());
+        assert!(is_dev() && !is_bundled());
+        assert_eq!(name(), DEV_NAME);
+        TEST_PROD.store(true, Ordering::Relaxed);
+        TEST_BUNDLED.store(true, Ordering::Relaxed);
+        assert!(!is_dev() && is_bundled());
+        assert_eq!(name(), APP_NAME);
+        TEST_PROD.store(false, Ordering::Relaxed);
+        TEST_BUNDLED.store(false, Ordering::Relaxed);
+        assert!(!prod_running());
+        PROD_RUNNING.store(true, Ordering::Relaxed);
+        assert!(prod_running());
+        PROD_RUNNING.store(false, Ordering::Relaxed);
+        assert!(dev_bundle_path().ends_with("dist/BeheNotch DEV.app"));
+        assert!(!BUILT.is_empty());
+        let _ = installed();
+        assert!(newest_build().exists());
+    }
+
+    #[test]
+    fn helper_programs() {
+        assert!(run("/usr/bin/true", &[]).is_ok());
+        assert_eq!(run("/usr/bin/false", &[]), Err("/usr/bin/false failed".into()));
+        assert!(run("/no/such/program", &[]).unwrap_err().starts_with("/no/such/program: "));
+        assert!(modified(Path::new("/no/such/file")).is_none());
+    }
+
+    #[test]
+    fn builds_both_copies() {
+        let _b = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("make");
+        let exe = small_exe(&d, "prog", 0);
+        let prod = d.join("out/BeheNotch.app");
+        make_bundle_from(&exe, &prod, Variant::Prod).unwrap();
+        assert_eq!(bundle_id(&prod).as_deref(), Some(PROD_ID));
+        assert_eq!(std::fs::read_to_string(prod.join("Contents/PkgInfo")).unwrap(), "APPL????");
+        assert!(prod.join("Contents/Resources/AppIcon.icns").exists());
+        assert!(prod.join("Contents/MacOS/behenotch").exists());
+        // Building again replaces the old copy.
+        std::fs::write(prod.join("Contents/stale"), b"x").unwrap();
+        let dev = d.join("BeheNotch DEV.app");
+        make_bundle_from(&exe, &dev, Variant::Dev).unwrap();
+        make_bundle_from(&exe, &prod, Variant::Prod).unwrap();
+        assert!(!prod.join("Contents/stale").exists());
+        assert_eq!(bundle_id(&dev).as_deref(), Some(DEV_ID));
+        assert!(std::fs::read_to_string(dev.join("Contents/Info.plist")).unwrap().contains(DEV_NAME));
+        // A program that isn't there.
+        assert!(make_bundle_from(&d.join("missing"), &d.join("x.app"), Variant::Prod).is_err());
+        assert!(bundle_id(&d.join("x.app")).is_none());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn dev_copy_rebuilds_itself_from_newer_code() {
+        let _g = crate::mac::fake::serial();
+        let _b = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        LAUNCHED.lock().unwrap().clear();
+        let d = dir("refresh");
+        let app = d.join("BeheNotch DEV.app");
+        let me = small_exe(&d, "me", 600);
+        let newer = small_exe(&d, "newer", 0);
+        let older = small_exe(&d, "older", 1200);
+        assert!(!refresh_dev_app_with(&app, &d.join("other.app"), &me, &newer), "not the DEV bundle");
+        assert!(!refresh_dev_app_with(&app, &app, &me, &me), "already the newest");
+        assert!(!refresh_dev_app_with(&app, &app, &me, &older), "the other build is older");
+        assert!(!refresh_dev_app_with(&app, &app, &me, &d.join("gone")));
+        TEST_PROD.store(true, Ordering::Relaxed);
+        assert!(!refresh_dev_app_with(&app, &app, &me, &newer), "the Applications copy never does this");
+        TEST_PROD.store(false, Ordering::Relaxed);
+        assert!(refresh_dev_app_with(&app, &app, &me, &newer));
+        assert_eq!(bundle_id(&app).as_deref(), Some(DEV_ID));
+        assert_eq!(LAUNCHED.lock().unwrap().last().unwrap(), &format!("/usr/bin/open -n {}", app.display()));
+        // The bundle can't be written (its folder is a file): nothing is started.
+        std::fs::write(d.join("file"), b"x").unwrap();
+        let bad = d.join("file/t.app");
+        LAUNCHED.lock().unwrap().clear();
+        assert!(!refresh_dev_app_with(&bad, &bad, &me, &newer));
+        assert!(LAUNCHED.lock().unwrap().is_empty());
+        assert!(!refresh_dev_app(), "tests don't run from a bundle");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn updates_the_installed_copy_and_carries_settings() {
+        let _b = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("update");
+        let exe = small_exe(&d, "prog", 0);
+        let dev_settings = d.join("support/BeheNotch DEV");
+        std::fs::create_dir_all(&dev_settings).unwrap();
+        std::fs::write(dev_settings.join("settings.json"), r#"{"accent":4}"#).unwrap();
+        let install = d.join("Applications/BeheNotch.app");
+        LAUNCHED.lock().unwrap().clear();
+        update_applications_at(&dev_settings, &install, &exe).unwrap();
+        assert_eq!(bundle_id(&install).as_deref(), Some(PROD_ID));
+        assert_eq!(std::fs::read_to_string(d.join("support/BeheNotch/settings.json")).unwrap(), r#"{"accent":4}"#);
+        let l = LAUNCHED.lock().unwrap().clone();
+        assert_eq!(l[0], format!("/usr/bin/pkill -f {}/Contents/MacOS/behenotch", install.display()));
+        assert_eq!(l[1], format!("/usr/bin/open -n {}", install.display()));
+        // From the Applications copy's own folder: no copy onto itself.
+        let prod_settings = d.join("support/BeheNotch");
+        update_applications_at(&prod_settings, &install, &exe).unwrap();
+        assert!(update_applications_at(&prod_settings, &install, &d.join("missing")).is_err());
+        // Opening the DEV app.
+        let dev = d.join("dist/BeheNotch DEV.app");
+        start_dev_app(&dev, &exe).unwrap();
+        assert_eq!(bundle_id(&dev).as_deref(), Some(DEV_ID));
+        assert!(start_dev_app(&dev, &d.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

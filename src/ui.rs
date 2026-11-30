@@ -41,6 +41,8 @@ const RED: Color32 = Color32::from_rgb(214, 68, 58);
 
 mod live;
 mod panels;
+#[cfg(test)]
+mod tests;
 
 static ACCENT: AtomicUsize = AtomicUsize::new(0);
 static TINT: AtomicUsize = AtomicUsize::new(0);
@@ -401,7 +403,8 @@ pub struct NotchApp {
     tr_budget_override: bool,
     tr_show_tip: bool,
     tr_countdown_shown: bool,
-    tr_renaming: Option<(String, String)>,
+    /// (speaker label, name being typed, start of the turn whose chip was clicked).
+    tr_renaming: Option<(String, String, i64)>,
     tr_jump_live: bool,
     tr_key_input: String,
     tr_key_saved: Option<bool>,
@@ -1255,6 +1258,15 @@ impl eframe::App for NotchApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let view = Self::ns_view(frame);
+        self.frame_ui(ui, view);
+    }
+}
+
+impl NotchApp {
+    /// One frame of the notch. `view` is the window's NSView (None when there is no
+    /// native window, e.g. in tests).
+    fn frame_ui(&mut self, ui: &mut egui::Ui, view: Option<*mut std::ffi::c_void>) {
         let ctx = ui.ctx().clone();
         self.frames += 1;
         let shot = self.screenshot.is_some();
@@ -1263,7 +1275,7 @@ impl eframe::App for NotchApp {
             self.geometry = Some(mac::notch_geometry());
         }
         if !self.attached {
-            if let Some(v) = Self::ns_view(frame) {
+            if let Some(v) = view {
                 self.attached = mac::attach_window(v, WIN_W, WIN_H, shot);
             }
         }
@@ -1314,7 +1326,7 @@ impl eframe::App for NotchApp {
 
         if !shot {
             self.track_pointer(&ctx, panel, notch);
-            if let Some(v) = Self::ns_view(frame) {
+            if let Some(v) = view {
                 let ignore = !self.expanded && progress < 0.05;
                 if self.ignoring != Some(ignore) {
                     mac::set_ignores_mouse(v, ignore);

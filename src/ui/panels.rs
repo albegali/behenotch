@@ -28,6 +28,11 @@ fn sky_label(s: Sky) -> &'static str {
     }
 }
 
+#[cfg(test)]
+pub(super) fn sky_label_for_tests(s: Sky) -> &'static str {
+    sky_label(s)
+}
+
 fn draw_sun(p: &Painter, c: Pos2, k: f32) {
     p.circle_filled(c, 5.0 * k, SUN);
     for i in 0..8 {
@@ -392,7 +397,7 @@ impl NotchApp {
                     ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, when, FontId::proportional(12.5), gold());
                 }
                 None => {
-                    c.label(RichText::new("No more events today").size(13.0).color(DIM));
+                    c.add(egui::Label::new(RichText::new("No more events today").size(13.0).color(DIM)).selectable(false));
                 }
             }
             if resp.clicked() {
@@ -541,9 +546,9 @@ impl NotchApp {
     }
 
     pub(super) fn todo_tab(&mut self, ui: &mut egui::Ui) {
-        let (status, tasks, account, loading) = {
+        let (status, tasks, account, loading, notice) = {
             let t = self.todo.lock().unwrap();
-            (t.status.clone(), t.tasks.clone(), t.account.clone(), t.loading)
+            (t.status.clone(), t.tasks.clone(), t.account.clone(), t.loading, t.notice.clone())
         };
         let shot = self.screenshot.is_some();
         match status.clone() {
@@ -619,6 +624,9 @@ impl NotchApp {
                 ui.label(RichText::new(account.clone()).size(11.5).color(FAINT));
             });
         });
+        if let Some(n) = &notice {
+            ui.label(RichText::new(n).size(12.0).color(WARN));
+        }
         ui.add_space(10.0);
         let view = self.todo_view;
         let mut list: Vec<Task> = tasks
@@ -755,6 +763,8 @@ impl NotchApp {
             });
         });
         ui.add_space(10.0);
+        // Textures of pictures no longer listed are released.
+        self.shot_tex.retain(|p, _| shots.iter().any(|x| &x.path == p));
         let thumbs: Vec<(PathBuf, (u32, u32, Vec<u8>))> = {
             let s = self.shots.state.lock().unwrap();
             shots.iter().filter(|x| !self.shot_tex.contains_key(&x.path)).filter_map(|x| s.thumbs.get(&x.path).map(|t| (x.path.clone(), t.clone()))).collect()

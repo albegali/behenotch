@@ -359,6 +359,52 @@ mod tests {
     }
 
     #[test]
+    fn views_of_the_transcript() {
+        let mut tr = Transcript::default();
+        assert_eq!(tr.last_line(), None);
+        assert_eq!(tr.markdown(), "");
+        // A final turn without a speaker label is "Speaker ?"; an empty final turn is dropped.
+        let no_label = turn(r#"{"type":"Turn","turn_order":0,"end_of_turn":true,"turn_is_formatted":true,"transcript":"Hi all.","utterance":"Hi all.","words":[{"text":"Hi","start":1000,"end":1200}]}"#);
+        let f = tr.apply(0, 0, &no_label, Source::Mixed).unwrap();
+        assert_eq!(tr.speaker_name(&f.speaker), "Speaker ?");
+        let empty = turn(r#"{"type":"Turn","turn_order":1,"end_of_turn":true,"turn_is_formatted":true,"transcript":"","words":[]}"#);
+        assert!(tr.apply(0, 0, &empty, Source::Mixed).is_none());
+        let blank_partial = turn(r#"{"type":"Turn","turn_order":2,"end_of_turn":false,"transcript":" ","words":[]}"#);
+        assert!(tr.apply(0, 0, &blank_partial, Source::Mixed).is_none());
+        assert_eq!(tr.last_line().as_deref(), Some("Hi all."));
+        // The same final turn again replaces the earlier version.
+        let again = turn(r#"{"type":"Turn","turn_order":0,"end_of_turn":true,"turn_is_formatted":true,"transcript":"Hi all!","utterance":"Hi all!","words":[{"text":"Hi","start":1000,"end":1200}]}"#);
+        tr.apply(0, 0, &again, Source::Mixed);
+        assert_eq!(tr.entries.len(), 1);
+        tr.add_gap(500, 12.4);
+        assert!(matches!(tr.entries[0], Entry::Gap { at_ms: 500, .. }), "gaps are kept in time order");
+        assert_eq!(tr.last_line().as_deref(), Some("Hi all!"));
+        let partial = turn(r#"{"type":"Turn","turn_order":3,"end_of_turn":false,"transcript":"and then","words":[]}"#);
+        tr.apply(0, 0, &partial, Source::Mixed);
+        assert_eq!(tr.last_line().as_deref(), Some("and then"));
+        assert_eq!(tr.plain_text(), "[00:00:00] — audio gap, 12 s not transcribed —\n[Speaker ?] [–] 00:00:01 — Hi all!");
+        assert_eq!(tr.markdown(), "_— audio gap at 00:00:00, 12 s not transcribed —_\n\n**Speaker ?** (–, 00:00:01): Hi all!");
+        // Renaming someone not heard yet adds them.
+        tr.rename("C", "Marco");
+        assert_eq!(tr.speaker_index("C"), 1);
+        assert_eq!(tr.speaker_index("Z"), 0);
+        tr.clear_view();
+        assert!(tr.entries.is_empty() && tr.partials.is_empty());
+        assert_eq!(tr.speaker_name("C"), "Marco", "names stay after clearing the view");
+        assert_eq!((Source::Mixed.as_str(), Source::Mic.as_str()), ("mixed", "microphone"));
+    }
+
+    #[test]
+    fn only_the_latest_turns_stay_in_memory() {
+        let mut tr = Transcript::default();
+        for i in 0..(config::MAX_TURNS_IN_MEMORY as i64 + 5) {
+            tr.apply(0, 0, &fin(i, "A", i * 10, "x"), Source::System);
+        }
+        assert_eq!(tr.entries.len(), config::MAX_TURNS_IN_MEMORY);
+        assert!(matches!(&tr.entries[0], Entry::Turn(t) if t.turn_order == 5));
+    }
+
+    #[test]
     fn time_format() {
         assert_eq!(hms(754_000), "00:12:34");
         assert_eq!(hms(3_600_000 + 61_000), "01:01:01");

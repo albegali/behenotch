@@ -215,6 +215,9 @@ fn sample_state(dir: PathBuf) -> ClipState {
     ClipState { items, next_id: 9, dir, sample: true }
 }
 
+/// How often the pasteboard's change count is checked (tests check faster).
+const POLL: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 5 } else { 500 });
+
 pub fn start(ctx: egui::Context, dir: PathBuf, screenshot: bool) -> Arc<Mutex<ClipState>> {
     let cdir = dir.join("clipboard");
     let _ = std::fs::create_dir_all(&cdir);
@@ -231,7 +234,7 @@ pub fn start(ctx: egui::Context, dir: PathBuf, screenshot: bool) -> Arc<Mutex<Cl
     std::thread::spawn(move || {
         let mut last = mac::pb_change_count();
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            std::thread::sleep(POLL);
             let c = mac::pb_change_count();
             if c == last {
                 continue;
@@ -254,4 +257,198 @@ pub fn start(ctx: egui::Context, dir: PathBuf, screenshot: bool) -> Arc<Mutex<Cl
         }
     });
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mac::fake;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bn-clip-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn state(name: &str) -> ClipState {
+        ClipState { dir: dir(name), ..Default::default() }
+    }
+
+    fn png(w: u32, h: u32, shade: u8) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([shade, 0, 0, 255]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png).unwrap();
+        buf
+    }
+
+    #[test]
+    fn text_is_deduplicated_and_moved_to_the_top() {
+        let mut s = state("text");
+        s.add_text("one".into(), "Notes".into());
+        s.add_text("two".into(), "Mail".into());
+        s.add_text("one".into(), "Safari".into());
+        let texts: Vec<&str> = s.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, vec!["one", "two"]);
+        assert_eq!(s.items[0].source, "Notes", "the first copy keeps its source");
+        assert_eq!(s.next_id, 2);
+    }
+
+    #[test]
+    fn history_keeps_50_plus_pins_and_deletes_old_pictures() {
+        let mut s = state("trim");
+        s.add_image(png(4, 3, 1), "Preview".into());
+        let first = s.items[0].clone();
+        assert_eq!((first.kind, first.width, first.height), (Kind::Image, 4, 3));
+        assert!(s.image_path(&first).exists());
+        s.add_image(png(4, 3, 1), "Preview".into());
+        assert_eq!(s.items.len(), 1, "the same picture isn't added twice");
+        s.add_text("pinned".into(), String::new());
+        let pinned_id = s.items[0].id;
+        assert!(s.toggle_pin(pinned_id));
+        for i in 0..HISTORY {
+            s.add_text(format!("t{i}"), String::new());
+        }
+        assert_eq!(s.items.iter().filter(|i| !i.pinned).count(), HISTORY);
+        assert!(s.items.iter().any(|i| i.id == pinned_id), "pins survive");
+        assert!(!s.items.iter().any(|i| i.id == first.id));
+        assert!(!s.image_path(&first).exists(), "a picture pushed out is deleted");
+        // A picture that can't be decoded still gets an entry, with no size.
+        s.add_image(b"not a png".to_vec(), String::new());
+        assert_eq!((s.items[0].width, s.items[0].height), (0, 0));
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_written_is_skipped() {
+        let mut s = ClipState { dir: std::env::temp_dir().join("bn-clip-missing-folder/nope"), ..Default::default() };
+        s.add_image(png(2, 2, 9), String::new());
+        assert!(s.items.is_empty());
+    }
+
+    #[test]
+    fn pins_are_limited_to_five() {
+        let mut s = state("pins");
+        for i in 0..7 {
+            s.add_text(format!("x{i}"), String::new());
+        }
+        let ids: Vec<u64> = s.items.iter().map(|i| i.id).collect();
+        for id in &ids[..MAX_PINS] {
+            assert!(s.toggle_pin(*id));
+        }
+        assert_eq!(s.pinned_count(), MAX_PINS);
+        assert!(!s.toggle_pin(ids[5]), "a sixth pin is refused");
+        assert!(s.toggle_pin(ids[0]), "unpinning is always allowed");
+        assert_eq!(s.pinned_count(), MAX_PINS - 1);
+        assert!(s.toggle_pin(9999), "an unknown id changes nothing");
+        // The list was saved.
+        let saved: ClipState = serde_json::from_str(&std::fs::read_to_string(s.dir.join("history.json")).unwrap()).unwrap();
+        assert_eq!(saved.items.iter().filter(|i| i.pinned).count(), MAX_PINS - 1);
+    }
+
+    #[test]
+    fn remove_clear_and_copy() {
+        let _g = fake::serial();
+        fake::reset();
+        let mut s = state("remove");
+        s.add_image(png(3, 3, 7), String::new());
+        let img = s.items[0].clone();
+        s.add_text("keep me".into(), String::new());
+        let keep = s.items[0].id;
+        s.toggle_pin(keep);
+        s.add_text("drop me".into(), String::new());
+        s.copy(&s.items[0].clone());
+        assert_eq!(fake::state().clipboard_text.as_deref(), Some("drop me"));
+        s.copy(&img);
+        assert_eq!(fake::state().clipboard_png.as_ref().map(|b| b.len()), Some(std::fs::read(s.image_path(&img)).unwrap().len()));
+        s.add_image(png(5, 5, 200), String::new());
+        let img2 = s.items[0].clone();
+        s.remove(img2.id);
+        assert!(!s.image_path(&img2).exists());
+        s.remove(424242);
+        s.clear_unpinned();
+        assert_eq!(s.items.len(), 1);
+        assert_eq!(s.items[0].id, keep);
+        assert!(!s.image_path(&img).exists());
+        // Copying a picture whose file is gone does nothing.
+        fake::state().clipboard_png = None;
+        s.copy(&img);
+        assert!(fake::state().clipboard_png.is_none());
+    }
+
+    #[test]
+    fn sample_history_is_never_saved() {
+        let d = dir("sample");
+        let s = sample_state(d.clone());
+        assert!(s.sample && s.pinned_count() == 2 && s.items.len() == 8);
+        assert!(s.image_path(&s.items[3]).exists());
+        s.save();
+        assert!(!d.join("history.json").exists());
+    }
+
+    #[test]
+    fn watches_the_pasteboard() {
+        let _g = fake::serial();
+        fake::reset();
+        let base = dir("watch");
+        // An earlier history is loaded.
+        std::fs::create_dir_all(base.join("clipboard")).unwrap();
+        std::fs::write(base.join("clipboard/history.json"), r#"{"items":[{"id":0,"kind":"Text","text":"old","time":1}],"next_id":1}"#).unwrap();
+        let shot = start(egui::Context::default(), base.clone(), true);
+        assert!(shot.lock().unwrap().sample);
+        let st = start(egui::Context::default(), base.clone(), false);
+        assert_eq!(st.lock().unwrap().items.len(), 1);
+        // Let the watcher read the starting change count first.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let wait = |f: &dyn Fn(&ClipState) -> bool| {
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_secs(5) {
+                if f(&st.lock().unwrap()) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
+        };
+        {
+            let mut f = fake::state();
+            f.frontmost = Some("Notes".into());
+            f.pastes.push_back(crate::mac::Paste::Text("hello".into()));
+            f.pb_count = 1;
+        }
+        assert!(wait(&|s| s.items.first().map(|i| i.text == "hello" && i.source == "Notes").unwrap_or(false)));
+        {
+            let mut f = fake::state();
+            f.pastes.push_back(crate::mac::Paste::Image(png(2, 2, 3)));
+            f.pb_count = 2;
+        }
+        assert!(wait(&|s| s.items.first().map(|i| i.kind == Kind::Image).unwrap_or(false)));
+        // Password managers, blank text and empty reads are skipped.
+        {
+            let mut f = fake::state();
+            f.pastes.push_back(crate::mac::Paste::Concealed);
+            f.pb_count = 3;
+        }
+        assert!(wait(&|_| fake::state().pastes.is_empty()));
+        {
+            let mut f = fake::state();
+            f.pastes.push_back(crate::mac::Paste::Text("   ".into()));
+            f.pb_count = 4;
+        }
+        assert!(wait(&|_| fake::state().pastes.is_empty()));
+        // Off in Settings: new copies are ignored.
+        ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
+        {
+            let mut f = fake::state();
+            f.pastes.push_back(crate::mac::Paste::Text("secret".into()));
+            f.pb_count = 5;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+        let s = st.lock().unwrap();
+        assert_eq!(s.items.len(), 3, "hello, the picture and the old item");
+        assert!(!s.items.iter().any(|i| i.kind == Kind::Text && (i.text == "secret" || i.text.trim().is_empty())));
+        assert!(base.join("clipboard/history.json").exists());
+        drop(s);
+        fake::reset();
+    }
 }

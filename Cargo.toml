@@ -24,3 +24,10 @@ cc = "1"
 
 [profile.release]
 opt-level = 3
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["eframe"] }
+
+# Tests drive the whole UI headless; optimised dependencies keep them fast (≈10×).
+[profile.test.package."*"]
+opt-level = 2

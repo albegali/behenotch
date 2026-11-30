@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 const MAC_EPOCH: i64 = 978_307_200;
+/// How often Notification Center is read again (faster in tests).
+const POLL: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 20 } else { 5000 });
 
 /// What clicking a notification does.
 #[derive(Clone, Debug)]
@@ -43,6 +45,12 @@ pub struct FeedState {
     pub icons: HashMap<String, Vec<u8>>,
 }
 
+#[cfg(test)]
+fn db_paths() -> Vec<PathBuf> {
+    tests::HOOKS.lock().unwrap().db_paths.clone()
+}
+
+#[cfg(not(test))]
 fn db_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
@@ -59,10 +67,15 @@ fn db_paths() -> Vec<PathBuf> {
 
 fn copy_db() -> Option<PathBuf> {
     let tmp = std::env::temp_dir().join(format!("behenotch-db-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&tmp);
-    for p in db_paths() {
+    copy_db_into(&db_paths(), &tmp)
+}
+
+/// Copy the first readable database (with its -wal and -shm files) into `tmp`.
+fn copy_db_into(paths: &[PathBuf], tmp: &std::path::Path) -> Option<PathBuf> {
+    let _ = std::fs::create_dir_all(tmp);
+    for p in paths {
         let dst = tmp.join("db");
-        if std::fs::copy(&p, &dst).is_ok() {
+        if std::fs::copy(p, &dst).is_ok() {
             for ext in ["-wal", "-shm"] {
                 let src = PathBuf::from(format!("{}{}", p.display(), ext));
                 let d = PathBuf::from(format!("{}{}", dst.display(), ext));
@@ -93,15 +106,36 @@ fn collect_strings(v: &plist::Value, out: &mut Vec<String>, depth: u32) {
             collect_strings(x, out, depth + 1)
         }),
         plist::Value::Data(bytes) => {
-            if let Ok(inner) = plist::Value::from_reader(std::io::Cursor::new(bytes)) {
+            let text = std::str::from_utf8(bytes).ok().filter(|s| s.len() < 4000);
+            // JSON payloads (Teams, Slack) hold their ids as plain text. They are read as JSON
+            // first: the plist reader would take them for old-style property lists and mangle them.
+            let json = text.filter(|t| matches!(t.trim_start().chars().next(), Some('{' | '['))).and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
+            if let (Some(t), Some(j)) = (text, &json) {
+                out.push(t.to_string());
+                collect_json(j, out, depth + 1);
+            } else if let Ok(inner) = plist::Value::from_reader(std::io::Cursor::new(bytes)) {
                 collect_strings(&inner, out, depth + 1);
-            } else if let Ok(s) = std::str::from_utf8(bytes) {
-                if s.len() < 4000 {
-                    // JSON payloads (Teams, Slack) hold their ids as plain text.
-                    out.push(s.to_string());
-                }
+            } else if let Some(t) = text {
+                out.push(t.to_string());
             }
         }
+        _ => {}
+    }
+}
+
+/// Keys, texts and numbers inside a JSON payload.
+fn collect_json(v: &serde_json::Value, out: &mut Vec<String>, depth: u32) {
+    if depth > 6 || out.len() > 400 {
+        return;
+    }
+    match v {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Number(n) => out.push(n.to_string()),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_json(x, out, depth + 1)),
+        serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| {
+            out.push(k.clone());
+            collect_json(x, out, depth + 1)
+        }),
         _ => {}
     }
 }
@@ -204,6 +238,18 @@ fn applescript_text(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// Run a helper program; true when it succeeded. Tests record the call instead.
+#[cfg(not(test))]
+fn run(cmd: &str, args: &[&str]) -> bool {
+    std::process::Command::new(cmd).args(args).status().map(|s| s.success()).unwrap_or(false)
+}
+#[cfg(test)]
+fn run(cmd: &str, args: &[&str]) -> bool {
+    let mut h = tests::HOOKS.lock().unwrap();
+    h.commands.push(format!("{cmd} {}", args.join(" ")));
+    h.commands_succeed
+}
+
 /// Open the app on the exact item behind a notification.
 pub fn perform(n: &Notif) {
     let bundle = n.bundle.clone();
@@ -216,9 +262,8 @@ pub fn perform(n: &Notif) {
                 applescript_text(&subj)
             );
             std::thread::spawn(move || {
-                let ok = std::process::Command::new("/usr/bin/osascript").args(["-e", &script]).status();
-                if ok.map(|s| !s.success()).unwrap_or(true) {
-                    let _ = std::process::Command::new("/usr/bin/open").args(["-b", &bundle]).status();
+                if !run("/usr/bin/osascript", &["-e", &script]) {
+                    run("/usr/bin/open", &["-b", &bundle]);
                 }
             });
         }
@@ -229,16 +274,20 @@ pub fn perform(n: &Notif) {
                 applescript_text(&subj)
             );
             std::thread::spawn(move || {
-                let _ = std::process::Command::new("/usr/bin/open").args(["-b", &bundle]).status();
-                let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", &script]).status();
+                run("/usr/bin/open", &["-b", &bundle]);
+                run("/usr/bin/osascript", &["-e", &script]);
             });
         }
     }
 }
 
 fn read_notification_db() -> Option<Vec<Notif>> {
-    let path = copy_db()?;
-    let conn = rusqlite::Connection::open(&path).ok()?;
+    read_db(&copy_db()?)
+}
+
+/// Unread notifications from a copy of Notification Center's database.
+fn read_db(path: &std::path::Path) -> Option<Vec<Notif>> {
+    let conn = rusqlite::Connection::open(path).ok()?;
     let mut stmt = conn
         .prepare(
             "SELECT record.rowid, app.identifier, record.data, \
@@ -291,13 +340,25 @@ fn read_notification_db() -> Option<Vec<Notif>> {
 
 /// Dock badge number of a running app.
 pub fn badge(bundle: &str) -> u32 {
-    let Ok(out) = std::process::Command::new("/usr/bin/lsappinfo")
+    parse_badge(&status_label(bundle))
+}
+
+/// `lsappinfo info -only StatusLabel -app <bundle>` (tests answer from a table).
+#[cfg(not(test))]
+fn status_label(bundle: &str) -> String {
+    std::process::Command::new("/usr/bin/lsappinfo")
         .args(["info", "-only", "StatusLabel", "-app", bundle])
         .output()
-    else {
-        return 0;
-    };
-    let s = String::from_utf8_lossy(&out.stdout);
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
+}
+#[cfg(test)]
+fn status_label(bundle: &str) -> String {
+    tests::HOOKS.lock().unwrap().labels.get(bundle).cloned().unwrap_or_default()
+}
+
+/// The number in lsappinfo's `"StatusLabel"={ "label"="3" }` (0 when there is none).
+fn parse_badge(s: &str) -> u32 {
     s.split("\"label\"=\"")
         .nth(1)
         .and_then(|r| r.split('"').next())
@@ -394,7 +455,294 @@ pub fn start(ctx: egui::Context, screenshot: bool) -> Arc<Mutex<FeedState>> {
             s.icons.extend(new_icons);
         }
         ctx.request_repaint();
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::thread::sleep(POLL);
     });
     state
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::mac::fake;
+    use plist::{Dictionary, Value};
+
+    #[derive(Default)]
+    pub(crate) struct Hooks {
+        pub db_paths: Vec<PathBuf>,
+        pub labels: HashMap<String, String>,
+        pub commands: Vec<String>,
+        pub commands_succeed: bool,
+    }
+    pub(crate) static HOOKS: std::sync::LazyLock<Mutex<Hooks>> = std::sync::LazyLock::new(|| Mutex::new(Hooks::default()));
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bn-feed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn teams_links_threads_and_messages() {
+        let a = resolve_action("com.microsoft.teams2", "Alex", "", "hi", &s(&["x", "msteams:/l/chat/19:abc@thread.v2 rest"]));
+        assert!(matches!(a, Action::Url(u) if u == "msteams:/l/chat/19:abc@thread.v2"));
+        let a = resolve_action("com.microsoft.teams2", "Alex", "", "hi", &s(&[r#"{"threadId":"19:abc_def@thread.v2;messageid=1712345678901"}"#]));
+        assert!(matches!(&a, Action::Url(u) if u == "msteams:/l/message/19:abc_def@thread.v2/1712345678901?context=%7B%22contextType%22%3A%22chat%22%7D"), "{a:?}");
+        // Thread without a message id: one found elsewhere in the payload is used.
+        let a = resolve_action("com.microsoft.teams", "", "", "", &s(&["19:meeting_x@thread.skype", "1712345678901"]));
+        assert!(matches!(&a, Action::Url(u) if u.starts_with("msteams:/l/message/19:meeting_x@thread.skype/1712345678901")), "{a:?}");
+        let a = resolve_action("com.microsoft.teams2", "", "", "", &s(&["19:a b 19:u1_u2@unq.gbl.spaces\"}"]));
+        assert!(matches!(&a, Action::Url(u) if u == "msteams:/l/chat/19:u1_u2@unq.gbl.spaces/conversations"), "{a:?}");
+        // Non-ASCII in a thread id is percent-encoded.
+        let a = resolve_action("com.microsoft.teams2", "", "", "", &s(&["19:è@thread.v2"]));
+        assert!(matches!(&a, Action::Url(u) if u.contains("19:%C3%A8@thread.v2")), "{a:?}");
+        assert!(matches!(resolve_action("com.microsoft.teams2", "", "", "", &s(&["19:nope", "nothing"])), Action::App));
+    }
+
+    #[test]
+    fn mail_outlook_slack_and_others() {
+        assert!(matches!(resolve_action("com.microsoft.Outlook", "", "", "", &s(&["ms-outlook://emails/1"])), Action::Url(_)));
+        assert!(matches!(resolve_action("com.microsoft.Outlook", "Priya", "Deck", "body", &[]), Action::OutlookSubject(x) if x == "Deck"));
+        assert!(matches!(resolve_action("com.microsoft.Outlook", "Priya", "", "First line\nsecond", &[]), Action::OutlookSubject(x) if x == "First line"));
+        assert!(matches!(resolve_action("com.microsoft.Outlook", "Priya", "", "", &[]), Action::OutlookSubject(x) if x == "Priya"));
+        assert!(matches!(resolve_action("com.apple.mail", "", "", "", &s(&["message:%3Cid%40x%3E"])), Action::Url(u) if u.starts_with("message:")));
+        assert!(matches!(resolve_action("com.apple.mail", "Newsletter", "This week", "", &[]), Action::MailSubject(x) if x == "This week"));
+        assert!(matches!(resolve_action("com.apple.mail", "Newsletter", "", "", &[]), Action::MailSubject(x) if x == "Newsletter"));
+        assert!(matches!(resolve_action("com.tinyspeck.slackmacgap", "", "", "", &s(&["https://app.slack.com/client/T1/C2"])), Action::Url(_)));
+        assert!(matches!(resolve_action("com.tinyspeck.slackmacgap", "", "", "", &[]), Action::App));
+        assert!(matches!(resolve_action("com.granola.app", "", "", "", &s(&["app://notes/42"])), Action::Url(u) if u == "app://notes/42"));
+        assert!(matches!(resolve_action("com.granola.app", "", "", "", &s(&["https://granola.ai"])), Action::App));
+        assert_eq!(applescript_text(r#"say "hi" \ there"#), r#"say \"hi\" \\ there"#);
+        assert_eq!(pct("a b/é~"), "a%20b%2F%C3%A9~");
+    }
+
+    #[test]
+    fn strings_inside_nested_payloads() {
+        let mut inner = Dictionary::new();
+        inner.insert("tid".into(), Value::String("19:x@thread.v2".into()));
+        let mut inner_bin = Vec::new();
+        plist::to_writer_binary(&mut inner_bin, &Value::Dictionary(inner)).unwrap();
+        let mut d = Dictionary::new();
+        d.insert("a".into(), Value::Array(vec![Value::String("one".into()), Value::Integer(5.into())]));
+        d.insert("p".into(), Value::Data(inner_bin));
+        d.insert("j".into(), Value::Data(br#"{"id":"1712345678901"}"#.to_vec()));
+        d.insert("bin".into(), Value::Data(vec![0xff, 0xfe, 0x00]));
+        let mut out = Vec::new();
+        collect_strings(&Value::Dictionary(d), &mut out, 0);
+        for want in ["a", "one", "p", "tid", "19:x@thread.v2", "j", "bin"] {
+            assert!(out.iter().any(|x| x == want), "{want} in {out:?}");
+        }
+        // A JSON blob is kept as text and its values are read too: the 13-digit message id
+        // of a Teams notification is found.
+        assert!(out.iter().any(|x| x == r#"{"id":"1712345678901"}"#), "{out:?}");
+        assert!(!out.iter().any(|x| x.starts_with(':')), "nothing mangled: {out:?}");
+        assert_eq!(find_message_id(&out).as_deref(), Some("1712345678901"));
+        // Numbers, nested arrays, and something that only looks like JSON.
+        let mut out = Vec::new();
+        collect_strings(&Value::Data(br#"[{"msg":1712345678902,"ok":true},["19:y@thread.v2"]]"#.to_vec()), &mut out, 0);
+        assert!(out.iter().any(|x| x == "1712345678902") && out.iter().any(|x| x == "19:y@thread.v2") && out.iter().any(|x| x == "msg"), "{out:?}");
+        let mut out = Vec::new();
+        collect_strings(&Value::Data(b"{not json".to_vec()), &mut out, 0);
+        assert!(!out.is_empty(), "not JSON: read as before");
+        let mut deep = serde_json::json!("deep");
+        for _ in 0..10 {
+            deep = serde_json::json!([deep]);
+        }
+        let mut out = Vec::new();
+        collect_json(&deep, &mut out, 0);
+        assert!(out.is_empty(), "very deep JSON stops");
+        // Non-UTF-8, non-plist bytes are skipped.
+        let mut out = Vec::new();
+        collect_strings(&Value::Data(vec![0xff, 0xfe]), &mut out, 0);
+        assert!(out.is_empty());
+        // Very deep nesting stops.
+        let mut v = Value::String("deep".into());
+        for _ in 0..10 {
+            v = Value::Array(vec![v]);
+        }
+        let mut out = Vec::new();
+        collect_strings(&v, &mut out, 0);
+        assert!(out.is_empty());
+        assert_eq!(find_message_id(&s(&["123", "2712345678901", "1712345678901"])).as_deref(), Some("1712345678901"));
+        assert_eq!(get_str(&Dictionary::new(), "titl"), "");
+    }
+
+    #[test]
+    fn badges() {
+        assert_eq!(parse_badge(r#""StatusLabel"={ "label"="3" }"#), 3);
+        assert_eq!(parse_badge(r#""StatusLabel"={ "label"="" }"#), 0);
+        assert_eq!(parse_badge(r#""StatusLabel"={ "label"="•" }"#), 0);
+        assert_eq!(parse_badge(""), 0);
+    }
+
+    fn payload(title: &str, subtitle: &str, body: &str, extra: Option<&str>) -> Vec<u8> {
+        let mut req = Dictionary::new();
+        req.insert("titl".into(), Value::String(format!(" {title} ")));
+        req.insert("subt".into(), Value::String(subtitle.into()));
+        req.insert("body".into(), Value::String(body.into()));
+        let mut top = Dictionary::new();
+        top.insert("req".into(), Value::Dictionary(req));
+        if let Some(x) = extra {
+            top.insert("ext".into(), Value::String(x.into()));
+        }
+        let mut b = Vec::new();
+        plist::to_writer_binary(&mut b, &Value::Dictionary(top)).unwrap();
+        b
+    }
+
+    /// A small database shaped like Notification Center's.
+    pub(crate) fn make_db(path: &std::path::Path) {
+        let _ = std::fs::remove_file(path);
+        let c = rusqlite::Connection::open(path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE app (app_id INTEGER PRIMARY KEY, identifier TEXT);
+             CREATE TABLE record (app_id INTEGER, data BLOB, delivered_date REAL, request_date REAL);",
+        )
+        .unwrap();
+        for (id, b) in [(1, "com.microsoft.teams2"), (2, "com.apple.mail"), (3, "_SYSTEM_CENTER_"), (4, "com.behenotch.app"), (5, "com.example.app")] {
+            c.execute("INSERT INTO app VALUES (?1, ?2)", rusqlite::params![id, b]).unwrap();
+        }
+        let mut not_dict = Vec::new();
+        plist::to_writer_binary(&mut not_dict, &Value::Array(vec![])).unwrap();
+        let mut no_req = Vec::new();
+        plist::to_writer_binary(&mut no_req, &Value::Dictionary(Dictionary::new())).unwrap();
+        type Row = (i64, Option<Vec<u8>>, Option<f64>, Option<f64>);
+        let rows: Vec<Row> = vec![
+            (1, Some(payload("Alex", "", "Are we on?", Some("msteams:/l/chat/19:x@thread.v2"))), Some(800_000_000.0), None),
+            (2, Some(payload("Newsletter", "This week", "", None)), None, Some(700_000_000.0)),
+            (3, Some(payload("System", "", "x", None)), Some(1.0), None),
+            (4, Some(payload("Me", "", "x", None)), Some(1.0), None),
+            (5, None, Some(1.0), None),
+            (5, Some(b"garbage".to_vec()), Some(1.0), None),
+            (5, Some(not_dict), Some(1.0), None),
+            (5, Some(no_req), Some(1.0), None),
+            (5, Some(payload("", "", "", None)), Some(1.0), None),
+            (5, Some(payload("", "", "Only a body", None)), None, None),
+        ];
+        for (app, data, d, r) in rows {
+            c.execute("INSERT INTO record (app_id, data, delivered_date, request_date) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![app, data, d, r]).unwrap();
+        }
+    }
+
+    #[test]
+    fn reads_the_database() {
+        let d = dir("db");
+        let db = d.join("db");
+        make_db(&db);
+        let n = read_db(&db).unwrap();
+        let titles: Vec<&str> = n.iter().map(|x| x.title.as_str()).collect();
+        assert_eq!(titles, vec!["Alex", "Newsletter", ""], "newest first; system, own, empty and broken records left out");
+        assert!(matches!(&n[0].action, Action::Url(u) if u.starts_with("msteams:")));
+        assert!(matches!(&n[1].action, Action::MailSubject(x) if x == "This week"));
+        assert_eq!(n[0].time, 800_000_000 + MAC_EPOCH);
+        assert_eq!(n[1].time, 700_000_000 + MAC_EPOCH, "request date when not delivered");
+        assert_eq!(n[2].time, MAC_EPOCH);
+        assert!(n[0].key.ends_with("-800000000"));
+        assert!(read_db(&d.join("not-there/db")).is_none());
+        std::fs::write(d.join("empty"), b"").unwrap();
+        assert!(read_db(&d.join("empty")).is_none(), "no tables");
+        // Copy: the first readable path wins, with its -wal; a stale -shm copy is removed.
+        std::fs::write(d.join("db-wal"), b"").unwrap();
+        let tmp = d.join("copy");
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("db-shm"), b"stale").unwrap();
+        let c = copy_db_into(&[d.join("missing"), db.clone()], &tmp).unwrap();
+        assert_eq!(c, tmp.join("db"));
+        assert!(tmp.join("db-wal").exists() && !tmp.join("db-shm").exists());
+        assert!(copy_db_into(&[d.join("missing")], &tmp.join("x")).is_none());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn opening_an_item() {
+        let _g = fake::serial();
+        fake::reset();
+        let n = |action: Action| Notif { key: "k".into(), bundle: "com.apple.mail".into(), title: "t".into(), subtitle: String::new(), body: String::new(), time: 0, action };
+        perform(&n(Action::Url("msteams:/l/chat/x".into())));
+        perform(&n(Action::App));
+        assert!(fake::called("open_url msteams:/l/chat/x") && fake::called("open_bundle com.apple.mail"));
+        let wait_cmds = |k: usize| {
+            let t = std::time::Instant::now();
+            while HOOKS.lock().unwrap().commands.len() < k && t.elapsed() < std::time::Duration::from_secs(5) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::mem::take(&mut HOOKS.lock().unwrap().commands)
+        };
+        HOOKS.lock().unwrap().commands.clear();
+        HOOKS.lock().unwrap().commands_succeed = true;
+        perform(&n(Action::MailSubject("Say \"hi\"".into())));
+        let c = wait_cmds(1);
+        assert!(c[0].starts_with("/usr/bin/osascript -e tell application \"Mail\"") && c[0].contains("Say \\\"hi\\\""), "{c:?}");
+        // AppleScript failed: Mail is just brought up.
+        HOOKS.lock().unwrap().commands_succeed = false;
+        perform(&n(Action::MailSubject("x".into())));
+        let c = wait_cmds(2);
+        assert_eq!(c[1], "/usr/bin/open -b com.apple.mail");
+        let mut o = n(Action::OutlookSubject("Deck".into()));
+        o.bundle = "com.microsoft.Outlook".into();
+        perform(&o);
+        let c = wait_cmds(2);
+        assert_eq!(c[0], "/usr/bin/open -b com.microsoft.Outlook");
+        assert!(c[1].contains("tell application id \"com.microsoft.Outlook\"") && c[1].contains("subject is \"Deck\""));
+        fake::reset();
+    }
+
+    #[test]
+    fn samples_and_known_apps() {
+        let v = sample();
+        assert_eq!(v.len(), 7);
+        assert!(v.windows(2).all(|w| w[0].time >= w[1].time));
+        assert!(KNOWN.iter().any(|k| k.0 == "com.microsoft.Outlook"));
+        let st = start(egui::Context::default(), true);
+        let s = st.lock().unwrap();
+        assert!(s.sample && s.readable == Some(true) && s.badges["com.microsoft.teams2"] == 3);
+    }
+
+    #[test]
+    fn background_reader() {
+        let _g = fake::serial();
+        fake::reset();
+        let d = dir("bg");
+        make_db(&d.join("db"));
+        {
+            let mut h = HOOKS.lock().unwrap();
+            h.db_paths = vec![d.join("db")];
+            h.labels.insert("com.microsoft.teams2".into(), r#""StatusLabel"={ "label"="4" }"#.into());
+        }
+        {
+            let mut f = fake::state();
+            f.app_names.insert("com.microsoft.teams2".into(), "Microsoft Teams".into());
+            f.app_icon = Some(vec![1, 2, 3]);
+        }
+        let st = start(egui::Context::default(), false);
+        let wait = |f: &dyn Fn(&FeedState) -> bool| {
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_secs(5) {
+                if f(&st.lock().unwrap()) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
+        };
+        assert!(wait(&|s| s.readable == Some(true) && s.notifs.len() == 3));
+        {
+            let s = st.lock().unwrap();
+            assert!(!s.sample);
+            assert_eq!(s.badges.get("com.microsoft.teams2"), Some(&4));
+            assert_eq!(s.names["com.microsoft.teams2"], "Microsoft Teams");
+            assert_eq!(s.names["com.apple.mail"], "Mail", "known name when the app can't be asked");
+            assert_eq!(s.names["com.example.app"], "app", "else the last part of the bundle id");
+            assert_eq!(s.icons["com.apple.mail"], vec![1, 2, 3]);
+        }
+        // The database becomes unreadable (Full Disk Access taken away): samples.
+        HOOKS.lock().unwrap().db_paths.clear();
+        assert!(wait(&|s| s.readable == Some(false) && s.sample));
+        *HOOKS.lock().unwrap() = Hooks::default();
+        fake::reset();
+    }
 }
