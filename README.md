@@ -116,6 +116,25 @@ Build the new version and run the same `--make-bundle` command, or use the DEV c
 **Update BeheNotch in Applications** button (see [Two copies: DEV and Applications](#two-copies-dev-and-applications)).
 Your settings, history and sign-ins are kept.
 
+### Signing (keep permissions across updates)
+
+macOS ties permissions (microphone, system audio, Full Disk Access, Automation) to the app's
+signature. BeheNotch signs itself with a certificate named **BeheNotch Local** when your
+Keychain has one; then macOS remembers the permissions from one build to the next. Without
+it the app is signed ad-hoc, a signature that changes with every build, and macOS asks again
+after each update.
+
+Create the certificate once (free, valid only on your Mac):
+
+1. Open *Keychain Access › Certificate Assistant › Create a Certificate…*
+2. Name: `BeheNotch Local`, Identity type: *Self-Signed Root*, Certificate type: *Code Signing*.
+3. Build the app again (`--make-bundle`, or **Update BeheNotch in Applications**) and give
+   the permissions one last time.
+
+Check it with `codesign -dr - /Applications/BeheNotch.app`: the requirement should say
+`certificate leaf`, not `cdhash`. To use another certificate set `BEHENOTCH_SIGN_IDENTITY`
+to its name (`-` forces ad-hoc).
+
 ## First run and permissions
 
 macOS asks for each permission the first time a feature needs it. You can review them in
@@ -315,7 +334,10 @@ sample counts and levels; add `--no-aec` to try without echo cancellation).
   store in the notification; otherwise BeheNotch opens the app.
 - Recent macOS versions only share "now playing" from Apple's apps; Spotify and Music are read directly.
 - Apple WeatherKit needs a paid Apple Developer key; Open-Meteo is used by default.
-- The app is ad-hoc signed: macOS may ask for permissions again after an update.
+- Without the *BeheNotch Local* certificate (see [Signing](#signing-keep-permissions-across-updates))
+  the app is ad-hoc signed, and macOS asks for permissions again after each update. The
+  certificate is self-signed: it is meant for your own Mac, not for giving the app to others
+  (that needs an Apple Developer ID and notarization).
 
 ## License
 

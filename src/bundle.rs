@@ -162,6 +162,38 @@ fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// The signing certificate made once on this Mac (Keychain Access › Certificate Assistant ›
+/// Create a Certificate, type "Code Signing"). macOS ties permissions (microphone, system
+/// audio, Full Disk Access…) to the signature: with a certificate they survive rebuilds,
+/// while an ad-hoc signature changes with every build and macOS asks again.
+pub const SIGN_IDENTITY: &str = "BeheNotch Local";
+
+/// Which identity signs: `BEHENOTCH_SIGN_IDENTITY` when set ("-" forces ad-hoc), else
+/// "BeheNotch Local".
+fn sign_identity(env: Option<String>) -> String {
+    env.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| SIGN_IDENTITY.into())
+}
+
+/// Sign `app` with `identity`; when that certificate isn't in the Keychain, sign ad-hoc.
+/// Returns the identity used ("-" for ad-hoc).
+fn sign(app: &Path, bundle_id: &str, identity: &str) -> Result<String, String> {
+    let path = app.to_str().unwrap_or("");
+    if identity != "-" {
+        // Quiet: without the certificate codesign only says it found no identity.
+        let ok = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", identity, "--identifier", bundle_id, path])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return Ok(identity.to_string());
+        }
+    }
+    run("/usr/bin/codesign", &["--force", "--sign", "-", "--identifier", bundle_id, path])?;
+    Ok("-".into())
+}
+
 /// Start a program that keeps running on its own (open an app, stop a copy). Tests record
 /// the call instead.
 #[cfg(not(test))]
@@ -212,7 +244,7 @@ fn make_bundle_from(exe: &Path, dest: &Path, v: Variant) -> Result<(), String> {
     }
     let icns = contents.join("Resources/AppIcon.icns");
     run("/usr/bin/iconutil", &["-c", "icns", set.to_str().unwrap_or(""), "-o", icns.to_str().unwrap_or("")])?;
-    run("/usr/bin/codesign", &["--force", "--sign", "-", "--identifier", if dev { DEV_ID } else { PROD_ID }, app.to_str().unwrap_or("")])?;
+    sign(&app, if dev { DEV_ID } else { PROD_ID }, &sign_identity(std::env::var("BEHENOTCH_SIGN_IDENTITY").ok()))?;
     if dest.exists() {
         std::fs::remove_dir_all(dest).map_err(|e| format!("Couldn't replace the old copy: {e}"))?;
     }
@@ -482,5 +514,38 @@ pub(crate) mod tests {
         assert_eq!(bundle_id(&dev).as_deref(), Some(DEV_ID));
         assert!(start_dev_app(&dev, &d.join("missing")).is_err());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn signs_with_the_certificate_else_ad_hoc() {
+        assert_eq!(sign_identity(None), "BeheNotch Local");
+        assert_eq!(sign_identity(Some("  ".into())), "BeheNotch Local");
+        assert_eq!(sign_identity(Some(" -".into())), "-");
+        assert_eq!(sign_identity(Some("Other cert".into())), "Other cert");
+        let dir = std::env::temp_dir().join(format!("bn-sign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("prog");
+        std::fs::copy("/usr/bin/true", &exe).unwrap();
+        let requirement = |p: &Path| {
+            let o = std::process::Command::new("/usr/bin/codesign").args(["-dr", "-"]).arg(p).output().unwrap();
+            String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
+        };
+        // Ad-hoc on request.
+        assert_eq!(sign(&exe, "com.behenotch.test", "-").unwrap(), "-");
+        assert!(requirement(&exe).contains("cdhash"), "ad-hoc: tied to this exact build");
+        // A certificate that isn't in the Keychain: ad-hoc instead of failing.
+        assert_eq!(sign(&exe, "com.behenotch.test", "No Such Certificate 7f3a").unwrap(), "-");
+        // With the certificate (on Macs where it was made): a requirement that stays the
+        // same from one build to the next.
+        let have = std::process::Command::new("/usr/bin/security").args(["find-identity", "-p", "codesigning"]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains(SIGN_IDENTITY)).unwrap_or(false);
+        if have {
+            assert_eq!(sign(&exe, "com.behenotch.test", SIGN_IDENTITY).unwrap(), SIGN_IDENTITY);
+            let r = requirement(&exe);
+            assert!(r.contains("certificate leaf") && !r.contains("cdhash"), "{r}");
+        }
+        // Nothing to sign.
+        assert!(sign(&dir.join("missing"), "com.behenotch.test", "-").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
