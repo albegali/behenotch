@@ -160,8 +160,14 @@ countdown you can cancel), when the Mac sleeps or locks, or 45 s after a detecte
 ends. Transcripts are saved in `~/Library/Application Support/BeheNotch/Transcripts/` and,
 if set, copied to your notes folder every 10 seconds.
 
-**Cost:** AssemblyAI charges about **$0.42 per hour** of open session
-(model + speaker labels). The default **$15 monthly budget** covers roughly 36 hours;
+**Me and the others are kept apart** (like Granola): your microphone is transcribed on its
+own as **Me**, with echo cancellation, and the call audio gets Speaker A, B… Pick your
+microphone from the list in the Transcribe tab, watch the **Me** / **Call** level meters, and
+use **Mute mic** while you talk to someone in the room.
+
+**Cost:** AssemblyAI charges about **$0.72 per hour** with both sides apart
+($0.30 for your microphone + $0.42 for the call with speaker labels), or $0.42/h with one
+mixed session. The default **$15 monthly budget** covers roughly 20 hours;
 BeheNotch warns at 80 % and blocks Start at 100 % (you can override it for one session).
 
 The full reference — data flow, file format, meeting detection rules, differences from

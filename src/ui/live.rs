@@ -38,12 +38,16 @@ pub(super) fn sample_transcript() -> crate::transcribe::model::Transcript {
         ("B", "en", 0.42, 26_300, "Yes, around forty active users so far — I'll share the dashboard."),
     ];
     for (i, (sp, lang, conf, at, text)) in turns.iter().enumerate() {
+        let source = if *sp == "A" { crate::transcribe::model::Source::Mic } else { crate::transcribe::model::Source::System };
+        let sp = &if *sp == "A" { crate::transcribe::model::ME } else { *sp };
         if !t.speakers.iter().any(|(l, _)| l == sp) {
-            t.speakers.push((sp.to_string(), format!("Speaker {sp}")));
+            let name = if *sp == crate::transcribe::model::ME { "Me".to_string() } else { format!("Speaker {sp}") };
+            t.speakers.push((sp.to_string(), name));
         }
         t.entries.push_back(Entry::Turn(FinalTurn {
             key: (0, i as i64),
             turn_order: i as i64,
+            source,
             speaker: sp.to_string(),
             language: Some(lang.to_string()),
             language_confidence: Some(*conf),
@@ -52,9 +56,15 @@ pub(super) fn sample_transcript() -> crate::transcribe::model::Transcript {
             text: text.to_string(),
         }));
     }
-    t.speakers[0].1 = "Me".into();
+    t.speakers[1].1 = "Giulia".into();
     t.languages = vec!["it".into(), "en".into()];
-    t.partial = Some(Partial { key: (0, 4), speaker: Some("A".into()), text: "Perfetto, allora passiamo al budget del".into(), start_ms: 33_000 });
+    t.partials = vec![Partial {
+        key: (0, 4),
+        source: crate::transcribe::model::Source::Mic,
+        speaker: Some(crate::transcribe::model::ME.into()),
+        text: "Perfetto, allora passiamo al budget del".into(),
+        start_ms: 33_000,
+    }];
     t
 }
 
@@ -125,6 +135,11 @@ impl NotchApp {
             data_dir: self.dir.clone(),
             event: self.current_event_title(),
             trigger,
+            separate: self.settings.tr_separate,
+            mic_uid: self.settings.tr_mic_uid.clone(),
+            aec: self.settings.tr_aec,
+            rate_labels: self.settings.tr_rate,
+            rate_plain: self.settings.tr_rate_mic,
             export_dir: {
                 let d = self.settings.tr_export_dir.trim();
                 (!d.is_empty()).then(|| PathBuf::from(d))
@@ -281,6 +296,119 @@ impl NotchApp {
         ui.painter().with_clip_rect(clip).galley(pos2(x, r.center().y - galley.size().y / 2.0), galley, CREAM);
     }
 
+    /// Microphones, refreshed every few seconds.
+    pub(super) fn inputs(&mut self) -> Vec<crate::mac::InputDevice> {
+        if self.screenshot.is_some() {
+            let d = |uid: &str, name: &str, t: &str, def: bool| crate::mac::InputDevice { uid: uid.into(), name: name.into(), transport: t.into(), is_default: def };
+            return vec![
+                d("BuiltInMicrophoneDevice", "MacBook Pro Microphone", "builtin", true),
+                d("airpods", "AirPods Pro", "bluetooth", false),
+                d("teams", "Microsoft Teams Audio", "virtual", false),
+            ];
+        }
+        if self.tr_inputs_at.map(|t| t.elapsed() > Duration::from_secs(3)).unwrap_or(true) {
+            self.tr_inputs = mac::audio_inputs();
+            self.tr_inputs_at = Some(Instant::now());
+        }
+        self.tr_inputs.clone()
+    }
+
+    fn mic_label(&mut self) -> String {
+        let inputs = self.inputs();
+        let uid = self.settings.tr_mic_uid.clone();
+        if uid.is_empty() {
+            let def = inputs.iter().find(|d| d.is_default).map(|d| d.name.clone()).unwrap_or_else(|| "none".into());
+            format!("System default ({def})")
+        } else {
+            inputs.iter().find(|d| d.uid == uid).map(|d| d.name.clone()).unwrap_or_else(|| "Unavailable microphone".into())
+        }
+    }
+
+    /// The microphone list (like Granola's): follow the system default or pin one device.
+    pub(super) fn mic_picker(&mut self, ui: &mut egui::Ui, width: f32) {
+        let inputs = self.inputs();
+        let current = self.mic_label();
+        let mut chosen: Option<String> = None;
+        egui::ComboBox::from_id_salt("mic-picker").width(width).selected_text(RichText::new(current).size(12.5).color(CREAM)).show_ui(ui, |ui| {
+            if ui.selectable_label(self.settings.tr_mic_uid.is_empty(), "System default").clicked() {
+                chosen = Some(String::new());
+            }
+            for d in &inputs {
+                let kind = match d.transport.as_str() {
+                    "builtin" => "built-in",
+                    "bluetooth" => "Bluetooth",
+                    "usb" => "USB",
+                    "virtual" => "virtual",
+                    "iphone" => "iPhone",
+                    _ => "",
+                };
+                let label = if kind.is_empty() { d.name.clone() } else { format!("{}  ·  {kind}", d.name) };
+                if ui.selectable_label(self.settings.tr_mic_uid == d.uid, label).clicked() {
+                    chosen = Some(d.uid.clone());
+                }
+            }
+        });
+        if let Some(uid) = chosen {
+            if uid != self.settings.tr_mic_uid {
+                self.settings.tr_mic_uid = uid.clone();
+                self.mark_dirty();
+                if self.tr.shared.lock().unwrap().active() && self.screenshot.is_none() {
+                    self.tr.send(TrCmd::SwitchMic { uid, aec: self.settings.tr_aec });
+                }
+            }
+        }
+    }
+
+    fn meter(ui: &mut egui::Ui, level: f32, on: bool) {
+        let (r, _) = ui.allocate_exact_size(vec2(64.0, 12.0), Sense::hover());
+        let n = 10;
+        let w = r.width() / n as f32;
+        let lit = (level.clamp(0.0, 1.0) * n as f32).round() as usize;
+        for i in 0..n {
+            let b = Rect::from_min_size(pos2(r.left() + i as f32 * w + 1.0, r.top()), vec2(w - 2.0, r.height()));
+            let c = if !on {
+                Color32::from_rgba_unmultiplied(255, 236, 214, 14)
+            } else if i < lit {
+                if i >= 8 { Color32::from_rgb(235, 150, 90) } else { gold() }
+            } else {
+                Color32::from_rgba_unmultiplied(255, 236, 214, 26)
+            };
+            ui.painter().rect_filled(b, CornerRadius::same(2), c);
+        }
+    }
+
+    /// Microphone choice, live levels for "Me" and "Call", and the mute button.
+    fn audio_row(&mut self, ui: &mut egui::Ui) {
+        let (active, mic_level, sys_level, muted, aec, separate, capturing) = {
+            let sh = self.tr.shared.lock().unwrap();
+            (sh.active(), sh.mic_level, sh.sys_level, sh.mic_muted, sh.echo_cancelling, sh.separate, sh.capturing)
+        };
+        let shot = self.screenshot.is_some();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if self.settings.tr_mode != 2 {
+                ui.label(RichText::new("Me").size(12.0).color(DIM));
+                self.mic_picker(ui, 190.0);
+                Self::meter(ui, if muted { 0.0 } else { mic_level }, active && capturing.0 && !muted);
+                if active {
+                    let label = if muted { "Unmute mic" } else { "Mute mic" };
+                    if quiet_button(ui, label).on_hover_text("Stop transcribing your microphone, e.g. while you talk to someone in the room").clicked() && !shot {
+                        self.tr.send(TrCmd::MuteMic(!muted));
+                    }
+                }
+            }
+            if self.settings.tr_mode != 1 {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Call").size(12.0).color(DIM));
+                Self::meter(ui, sys_level, active && capturing.1);
+            }
+        });
+        let _ = (separate, aec);
+        if active {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
     // ------------------------------------------------------------------ the tab
 
     pub(super) fn transcribe_tab(&mut self, ui: &mut egui::Ui) {
@@ -317,28 +445,40 @@ impl NotchApp {
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
             ui.label(RichText::new(label).size(13.5).color(color));
-            let src = ["Mic + system audio", "Mic only", "System audio only"][self.settings.tr_mode.min(2) as usize];
-            ui.label(RichText::new(format!("· {src} · EU")).size(11.5).color(FAINT));
+            let (sep, aec) = {
+                let sh = self.tr.shared.lock().unwrap();
+                if sh.active() { (sh.separate, sh.echo_cancelling) } else { (self.settings.tr_separate, self.settings.tr_aec) }
+            };
+            let mut src = ["Me + call", "Mic only", "Call audio only"][self.settings.tr_mode.min(2) as usize].to_string();
+            if sep && self.settings.tr_mode == 0 {
+                src.push_str(" apart");
+            }
+            if aec && self.settings.tr_mode != 2 {
+                src.push_str(" · echo cancelling");
+            }
+            ui.label(RichText::new(format!("· {src} · EU")).size(11.0).color(FAINT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if quiet_button(ui, "Clear").on_hover_text("Clears the view; the saved file stays").clicked() {
                     self.tr.send(TrCmd::ClearView);
                 }
                 if let Some((md, _)) = &files {
-                    if quiet_button(ui, "Show file").clicked() && !shot {
+                    if quiet_button(ui, "File").on_hover_text("Show the transcript file in Finder").clicked() && !shot {
                         mac::open(vec!["-R".into(), md.to_string_lossy().to_string()]);
                     }
                 }
-                if quiet_button(ui, "Copy Markdown").clicked() {
+                if quiet_button(ui, "Markdown").on_hover_text("Copy as Markdown").clicked() {
                     mac::pb_write_text(&transcript.markdown());
                     self.toast("Transcript copied as Markdown");
                 }
-                if quiet_button(ui, "Copy text").clicked() {
+                if quiet_button(ui, "Copy").on_hover_text("Copy as plain text").clicked() {
                     mac::pb_write_text(&transcript.plain_text());
                     self.toast("Transcript copied");
                 }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
+        self.audio_row(ui);
+        ui.add_space(4.0);
 
         // Messages
         let warn = Color32::from_rgb(235, 170, 90);
@@ -424,7 +564,7 @@ impl NotchApp {
         ui.painter().rect_filled(box_rect, CornerRadius::same(16), card_fill());
         ui.painter().rect_stroke(box_rect, CornerRadius::same(16), Stroke::new(1.0, card_line()), StrokeKind::Inside);
         let mut child = ui.new_child(UiBuilder::new().max_rect(box_rect.shrink(12.0)).layout(Layout::top_down(Align::Min)));
-        if transcript.entries.is_empty() && transcript.partial.is_none() {
+        if transcript.entries.is_empty() && transcript.partials.is_empty() {
             child.add_space(26.0);
             child.vertical_centered(|ui| {
                 let (a, b) = if active {
@@ -447,7 +587,7 @@ impl NotchApp {
                         }
                     }
                 }
-                if let Some(p) = &transcript.partial {
+                for p in &transcript.partials {
                     let sp = p.speaker.clone().unwrap_or_else(|| "UNKNOWN".into());
                     self.turn_row(ui, &transcript, &sp, None, None, p.start_ms, &p.text, true);
                 }
@@ -455,7 +595,7 @@ impl NotchApp {
                     ui.scroll_to_cursor(Some(Align::BOTTOM));
                 }
             });
-            let at_bottom = out.state.offset().y + out.inner_rect.height() >= out.content_size.y - 8.0;
+            let at_bottom = out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - 8.0;
             if !at_bottom {
                 let pill = Rect::from_center_size(pos2(box_rect.center().x, box_rect.bottom() - 22.0), vec2(120.0, 26.0));
                 let r = ui.interact(pill, ui.id().with("jump-live"), Sense::click());
@@ -473,7 +613,7 @@ impl NotchApp {
     fn turn_row(&mut self, ui: &mut egui::Ui, tr: &crate::transcribe::model::Transcript, speaker: &str, lang: Option<&str>, conf: Option<f64>, at_ms: i64, text: &str, partial: bool) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let color = speaker_color(tr.speaker_index(speaker));
+            let color = if speaker == crate::transcribe::model::ME { gold() } else { speaker_color(tr.speaker_index(speaker)) };
             let name = tr.speaker_name(speaker);
             let editing = self.tr_renaming.as_ref().map(|(l, _)| l == speaker).unwrap_or(false) && !partial;
             if editing {
@@ -604,6 +744,16 @@ impl NotchApp {
                         changed = true;
                     }
                     ui.label(RichText::new("System audio (the other participants) needs macOS 14.2+ and the System Audio Recording permission.").size(11.0).color(FAINT));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Microphone").size(12.0).color(DIM));
+                    me.mic_picker(ui, fw);
+                    if ui.checkbox(&mut me.settings.tr_separate, RichText::new("Keep me and the others apart (two sessions, like Granola)").size(12.5).color(CREAM)).changed() {
+                        changed = true;
+                    }
+                    ui.label(RichText::new("Your microphone is labelled \"Me\" and transcribed on its own; the call audio gets Speaker A, B… Costs about $0.72/h instead of $0.42/h.").size(11.0).color(FAINT));
+                    if ui.checkbox(&mut me.settings.tr_aec, RichText::new("Echo cancellation and noise suppression on the microphone").size(12.5).color(CREAM)).changed() {
+                        changed = true;
+                    }
                     if ui.checkbox(&mut me.settings.tr_keep_audio, RichText::new("Keep local audio (.wav next to the transcript)").size(12.5).color(CREAM)).changed() {
                         changed = true;
                     }
@@ -652,8 +802,14 @@ impl NotchApp {
                         if ui.add(egui::DragValue::new(&mut me.settings.tr_budget).range(0.0..=500.0).speed(0.5).fixed_decimals(2)).changed() {
                             changed = true;
                         }
-                        ui.label(RichText::new("  Rate $/h").size(12.0).color(DIM));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Rate $/h: call").size(12.0).color(DIM));
                         if ui.add(egui::DragValue::new(&mut me.settings.tr_rate).range(0.0..=5.0).speed(0.01).fixed_decimals(2)).changed() {
+                            changed = true;
+                        }
+                        ui.label(RichText::new("  my mic").size(12.0).color(DIM));
+                        if ui.add(egui::DragValue::new(&mut me.settings.tr_rate_mic).range(0.0..=5.0).speed(0.01).fixed_decimals(2)).changed() {
                             changed = true;
                         }
                     });

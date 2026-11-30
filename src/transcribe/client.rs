@@ -45,9 +45,12 @@ fn set_timeouts(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) {
     }
 }
 
-/// Open a session on the EU endpoint.
-pub fn connect(api_key: &str) -> Result<AssemblyAI, ClientError> {
-    let mut req = protocol::url().into_client_request().map_err(|e| ClientError::Network(e.to_string()))?;
+/// Open a session on the EU endpoint (`url` from `protocol::url`).
+pub fn connect(api_key: &str, url: &str) -> Result<AssemblyAI, ClientError> {
+    if !url.starts_with(&format!("wss://{}/", super::config::HOST)) {
+        return Err(ClientError::Network("Only the EU endpoint is allowed.".into()));
+    }
+    let mut req = url.into_client_request().map_err(|e| ClientError::Network(e.to_string()))?;
     let value = api_key.trim().parse().map_err(|_| ClientError::Auth("The API key contains characters that aren't allowed.".into()))?;
     req.headers_mut().insert("Authorization", value);
     match tungstenite::connect(req) {

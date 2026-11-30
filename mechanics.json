@@ -373,6 +373,45 @@
       "group": "transcription",
       "value": 0.5,
       "source": "person's spec"
+    },
+    {
+      "name": "sides kept apart",
+      "group": "transcription",
+      "value": true,
+      "source": "Granola app (separate microphone/system buffers) and AssemblyAI docs (one session per channel)"
+    },
+    {
+      "name": "microphone session rate",
+      "group": "transcription",
+      "value": 0.3,
+      "unit": "$/h",
+      "source": "AssemblyAI pricing page (no speaker labels)"
+    },
+    {
+      "name": "echo cancellation default",
+      "group": "transcription",
+      "value": true,
+      "source": "Granola app: transcription_mic_capture_processing default"
+    },
+    {
+      "name": "echo duplicate window",
+      "group": "transcription",
+      "value": 8,
+      "unit": "s",
+      "estimated": true
+    },
+    {
+      "name": "echo duplicate word overlap",
+      "group": "transcription",
+      "value": 0.6,
+      "estimated": true
+    },
+    {
+      "name": "audio dropout restart",
+      "group": "transcription",
+      "value": 3,
+      "unit": "s",
+      "estimated": true
     }
   ]
 }

@@ -96,7 +96,11 @@ impl TranscriptStore {
     }
 
     fn name(&self, label: &str) -> String {
-        self.names.get(label).cloned().unwrap_or_else(|| if label == "UNKNOWN" { "Speaker ?".into() } else { format!("Speaker {label}") })
+        self.names.get(label).cloned().unwrap_or_else(|| match label {
+            super::model::ME => "Me".into(),
+            "UNKNOWN" => "Speaker ?".into(),
+            l => format!("Speaker {l}"),
+        })
     }
 
     fn header(&self) -> String {
@@ -160,6 +164,7 @@ impl TranscriptStore {
             "turns": self.turns.iter().map(|t| json!({
                 "turn_order": t.turn_order,
                 "connection": t.key.0,
+                "source": t.source.as_str(),
                 "speaker": t.speaker,
                 "speaker_name": self.name(&t.speaker),
                 "language_code": t.language,
@@ -192,6 +197,15 @@ impl TranscriptStore {
         let mut f = std::fs::OpenOptions::new().append(true).open(&self.md)?;
         f.write_all(line.as_bytes())?;
         write_atomic(&self.json, &serde_json::to_string_pretty(&self.json_value()).unwrap_or_default())
+    }
+
+    /// Drop a turn (an echo of the other side) from both files.
+    pub fn remove_turn(&mut self, key: (u32, i64)) {
+        let before = self.turns.len();
+        self.turns.retain(|t| t.key != key);
+        if self.turns.len() != before {
+            let _ = self.rewrite();
+        }
     }
 
     pub fn add_gap(&mut self, at_ms: i64, lost_secs: f64) {
@@ -245,7 +259,7 @@ mod tests {
     use super::*;
 
     fn t(order: i64, speaker: &str, text: &str) -> FinalTurn {
-        FinalTurn { key: (0, order), turn_order: order, speaker: speaker.into(), language: Some("it".into()), language_confidence: Some(0.9), start_ms: order * 1000, end_ms: order * 1000 + 500, text: text.into() }
+        FinalTurn { key: (0, order), turn_order: order, source: crate::transcribe::model::Source::System, speaker: speaker.into(), language: Some("it".into()), language_confidence: Some(0.9), start_ms: order * 1000, end_ms: order * 1000 + 500, text: text.into() }
     }
 
     #[test]
@@ -270,6 +284,11 @@ mod tests {
         assert_eq!(v["turns"].as_array().unwrap().len(), 2);
         assert_eq!(v["turns"][0]["speaker_name"], "Me");
         assert_eq!(v["session"]["endpoint"], "streaming.eu.assemblyai.com");
+        assert_eq!(v["turns"][0]["source"], "system");
+        s.append_turn(t(2, "A", "echo")).unwrap();
+        s.remove_turn((0, 2));
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&s.json).unwrap()).unwrap();
+        assert_eq!(v["turns"].as_array().unwrap().len(), 2);
         let wav = std::fs::read(s.wav.as_ref().unwrap()).unwrap();
         assert_eq!(wav.len(), 44 + 3200);
         assert_eq!(&wav[40..44], &3200u32.to_le_bytes());

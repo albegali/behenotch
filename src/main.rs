@@ -38,6 +38,15 @@ fn main() -> eframe::Result<()> {
                 let ok = bundle::app_icon(512).save(&args[i + 1]).is_ok();
                 std::process::exit(if ok { 0 } else { 1 });
             }
+            "--export-logo" if i + 1 < args.len() => {
+                // Save the app icon as a PNG (used for the README) and exit.
+                let ok = bundle::app_icon(512).save(&args[i + 1]).is_ok();
+                std::process::exit(if ok { 0 } else { 1 });
+            }
+            "--diagnose-audio" => {
+                transcribe::audio::diagnose();
+                std::process::exit(0);
+            }
             "--tab" if i + 1 < args.len() => {
                 tab = store::Tab::parse(&args[i + 1]);
                 i += 1;

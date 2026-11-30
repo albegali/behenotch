@@ -1,5 +1,26 @@
 # Live meeting transcription — reference
 
+## Me and the others, kept apart
+
+Like Granola, BeheNotch never mixes the two sides of a call:
+
+| Side | Captured with | AssemblyAI session | Shown as |
+|---|---|---|---|
+| Your microphone | AVAudioEngine, the microphone you pick (or the system default), with Apple's echo cancellation and noise suppression | its own session, no speaker labels ($0.30/h) | **Me** |
+| The call (Teams, Zoom, Meet…) | Core Audio process tap of everything the Mac plays, clocked by the device you actually hear (AirPods, speakers…) | its own session with speaker labels ($0.42/h) | Speaker A, B… |
+
+Turns from both sessions are merged by time. If your microphone still repeats something the
+call just said (sound from the speakers, no headphones), that microphone turn is dropped
+(same words within 8 s). **Mute mic** stops sending your microphone while you talk to
+someone in the room. The setting *Keep me and the others apart* (on by default) can be
+turned off to go back to one mixed session ($0.42/h).
+
+System-audio capture is rebuilt when the output or input device changes (AirPods switching
+to headset mode when Teams takes their microphone), when the audio format changes, and when
+either side delivers nothing for 3 seconds. The **Me** and **Call** meters in the Transcribe
+tab show both sides live.
+
+
 Click **● Start transcription** in the Transcribe tab (or accept the "Meeting detected"
 prompt). Both sides of the call are transcribed live, with speaker labels (Speaker A, B…)
 and the language of each turn. Mac dictation (Apple Speech) has been removed.
@@ -32,7 +53,8 @@ AssemblyAI bills streaming by **session time** (the WebSocket is open), not by s
 |---|---|
 | `assemblyai-stt-3-7-realtime` | $0.30 / h |
 | Speaker labels | + $0.12 / h |
-| **Total** | **≈ $0.42 / h** → 56 h ≈ **$23.50 / month** |
+| **Total, one mixed session** | **≈ $0.42 / h** → 56 h ≈ **$23.50 / month** |
+| **Total, me + call apart (default)** | $0.30 + $0.42 ≈ **$0.72 / h** → 56 h ≈ **$40 / month** |
 
 The spec's estimate ($0.27/h, ~$15 for 56 h) was for `universal-streaming-multilingual`,
 which the current docs no longer list. With the default $15 monthly budget the app blocks

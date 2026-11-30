@@ -406,6 +406,8 @@ pub struct NotchApp {
     tr_key_input: String,
     tr_key_saved: Option<bool>,
     tr_hotkey_applied: Option<u8>,
+    tr_inputs: Vec<crate::mac::InputDevice>,
+    tr_inputs_at: Option<Instant>,
 }
 
 impl NotchApp {
@@ -442,6 +444,10 @@ impl NotchApp {
             let mut sh = transcription.shared.lock().unwrap();
             sh.transcript = live::sample_transcript();
             sh.status = transcribe::service::Status::Live;
+            sh.capturing = (true, true);
+            sh.mic_level = 0.55;
+            sh.sys_level = 0.35;
+            sh.echo_cancelling = true;
             sh.started = Some(Instant::now() - Duration::from_secs(37));
         } else {
             mac::power_watch();
@@ -510,6 +516,8 @@ impl NotchApp {
             tr_key_input: String::new(),
             tr_key_saved: None,
             tr_hotkey_applied: if shot { Some(settings_snapshot.tr_hotkey) } else { None },
+            tr_inputs: Vec::new(),
+            tr_inputs_at: None,
         }
     }
 

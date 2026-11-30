@@ -100,13 +100,15 @@ pub fn parse(text: &str) -> Option<ServerMsg> {
 }
 
 /// The WebSocket URL with the session settings. Authentication goes in the
-/// `Authorization` header, never in the URL.
-pub fn url() -> String {
+/// `Authorization` header, never in the URL. Speaker labels are only needed where several
+/// people can be heard (the call audio, or everything mixed); the microphone is "Me".
+pub fn url(speaker_labels: bool) -> String {
     format!(
-        "wss://{}/v3/ws?speech_model={}&sample_rate={}&encoding=pcm_s16le&speaker_labels=true&language_detection=true",
+        "wss://{}/v3/ws?speech_model={}&sample_rate={}&encoding=pcm_s16le&speaker_labels={}&language_detection=true",
         config::HOST,
         config::MODEL,
-        config::SAMPLE_RATE
+        config::SAMPLE_RATE,
+        speaker_labels
     )
 }
 
@@ -195,7 +197,8 @@ mod tests {
 
     #[test]
     fn url_is_eu_only() {
-        let u = url();
+        let u = url(true);
+        assert!(url(false).contains("speaker_labels=false"));
         assert!(u.starts_with("wss://streaming.eu.assemblyai.com/v3/ws?"));
         assert!(u.contains("speaker_labels=true") && u.contains("language_detection=true") && u.contains("sample_rate=16000"));
         assert!(!u.contains("token=") && !u.contains("api_key"));

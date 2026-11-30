@@ -8,8 +8,18 @@ use std::sync::{Mutex, OnceLock};
 /// Where audio comes from (real Mac capture, or a fake one in tests).
 pub trait AudioInput: Send {
     /// mode: 0 microphone + system, 1 microphone only, 2 system only.
-    fn start(&mut self, mode: u8) -> Result<String, String>;
+    /// `mic_uid` picks a microphone ("" = the system default); `aec` turns on echo cancellation.
+    fn start(&mut self, mode: u8, mic_uid: &str, aec: bool) -> Result<String, String>;
     fn stop(&mut self);
+    /// Restart one source (0 microphone, 1 system audio).
+    fn restart(&mut self, _source: u8, _mic_uid: &str, _aec: bool) {}
+    /// Milliseconds since a source last delivered audio (None when it isn't running).
+    fn age_ms(&self, _source: u8) -> Option<f64> {
+        None
+    }
+    fn echo_cancelling(&self) -> bool {
+        false
+    }
     /// Pop up to `n` samples of each source (microphone, system).
     fn pop(&mut self, n: usize) -> (Vec<f32>, Vec<f32>);
 }
@@ -51,10 +61,10 @@ fn pop_ring(ring: &Mutex<VecDeque<f32>>, n: usize) -> Vec<f32> {
 pub struct MacAudio;
 
 impl AudioInput for MacAudio {
-    fn start(&mut self, mode: u8) -> Result<String, String> {
+    fn start(&mut self, mode: u8, mic_uid: &str, aec: bool) -> Result<String, String> {
         rings().mic.lock().unwrap().clear();
         rings().sys.lock().unwrap().clear();
-        let ok = crate::mac::audio_start(mode as i32, on_audio);
+        let ok = crate::mac::audio_start(mode as i32, on_audio, mic_uid, aec);
         let err = crate::mac::audio_errors();
         if !ok {
             return Err(if mode != 2 && crate::mac::mic_auth() == 2 {
@@ -83,9 +93,56 @@ impl AudioInput for MacAudio {
         crate::mac::audio_stop();
     }
 
+    fn restart(&mut self, source: u8, mic_uid: &str, aec: bool) {
+        crate::mac::audio_restart(source as i32, mic_uid, aec);
+    }
+
+    fn age_ms(&self, source: u8) -> Option<f64> {
+        crate::mac::audio_age_ms(source as i32)
+    }
+
+    fn echo_cancelling(&self) -> bool {
+        crate::mac::audio_aec_active()
+    }
+
     fn pop(&mut self, n: usize) -> (Vec<f32>, Vec<f32>) {
         (pop_ring(&rings().mic, n), pop_ring(&rings().sys, n))
     }
+}
+
+/// Print what the Mac reports and record 4 s from both sides (metadata only: device names,
+/// sample counts and levels). Used to find out why a side stays silent.
+pub fn diagnose() {
+    let inputs = crate::mac::audio_inputs();
+    println!("input devices: {}", inputs.len());
+    for d in &inputs {
+        println!("  {}{} [{}] uid={}", if d.is_default { "* " } else { "  " }, d.name, d.transport, d.uid);
+    }
+    println!("microphone permission: {}", ["not asked", "restricted", "denied", "allowed"].get(crate::mac::mic_auth() as usize).unwrap_or(&"?"));
+    let mut a = MacAudio;
+    let aec = !std::env::args().any(|a| a == "--no-aec");
+    match a.start(0, "", aec) {
+        Ok(n) => println!("capture started{}", if n.is_empty() { String::new() } else { format!(": {n}") }),
+        Err(e) => println!("capture failed: {e}"),
+    }
+    println!("echo cancellation active: {}", a.echo_cancelling());
+    let (mut mic_n, mut sys_n, mut mic_peak, mut sys_peak) = (0usize, 0usize, 0f32, 0f32);
+    // Something for the call-audio side to hear.
+    let _ = std::process::Command::new("/usr/bin/afplay").args(["-v", "0.3", "/System/Library/Sounds/Submarine.aiff"]).spawn();
+    let t = std::time::Instant::now();
+    while t.elapsed() < std::time::Duration::from_secs(4) {
+        // Let the main run loop deliver Core Audio / AVFoundation work.
+        crate::mac::run_loop_for(0.05);
+        let (m, s) = a.pop(16_000);
+        mic_n += m.len();
+        sys_n += s.len();
+        mic_peak = m.iter().fold(mic_peak, |p, x| p.max(x.abs()));
+        sys_peak = s.iter().fold(sys_peak, |p, x| p.max(x.abs()));
+    }
+    println!("microphone: {mic_n} samples in 4 s (expected ~64000), peak {mic_peak:.3}, last audio {:?} ms ago", a.age_ms(0));
+    println!("call audio: {sys_n} samples in 4 s (expected ~64000), peak {sys_peak:.3}, last audio {:?} ms ago", a.age_ms(1));
+    println!("errors: {:#06b}", crate::mac::audio_errors());
+    a.stop();
 }
 
 /// Sum both sources (gain 0.7 each) with a soft limiter, so loud overlaps don't clip.
@@ -121,6 +178,35 @@ pub fn next_chunk(input: &mut dyn AudioInput) -> Vec<u8> {
     to_pcm16(&mix(&mic, &sys, n))
 }
 
+/// Exactly `n` samples (padded with silence).
+pub fn pad(s: &[f32], n: usize) -> Vec<f32> {
+    let mut v: Vec<f32> = s.iter().take(n).copied().collect();
+    v.resize(n, 0.0);
+    v
+}
+
+/// Loudness 0..1 for the level meters (RMS, scaled so speech reaches the upper half).
+pub fn level(s: &[f32]) -> f32 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let rms = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+    (rms * 6.0).min(1.0)
+}
+
+/// The 50 ms of each side, kept apart (Granola-style "me" and "them" channels).
+pub struct Split {
+    pub mic: Vec<f32>,
+    pub sys: Vec<f32>,
+}
+
+pub fn next_split(input: &mut dyn AudioInput, mic_muted: bool) -> Split {
+    let n = config::CHUNK_SAMPLES;
+    let (mic, sys) = input.pop(n);
+    let mic = if mic_muted { vec![0.0; n] } else { pad(&mic, n) };
+    Split { mic, sys: pad(&sys, n) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,7 +216,7 @@ mod tests {
         sys: VecDeque<f32>,
     }
     impl AudioInput for Fake {
-        fn start(&mut self, _mode: u8) -> Result<String, String> {
+        fn start(&mut self, _mode: u8, _mic_uid: &str, _aec: bool) -> Result<String, String> {
             Ok(String::new())
         }
         fn stop(&mut self) {}
@@ -154,6 +240,20 @@ mod tests {
         let c2 = next_chunk(&mut f);
         assert_eq!(c2.len(), 1600);
         assert_eq!(i16::from_le_bytes([c2[1598], c2[1599]]), 0);
+    }
+
+    #[test]
+    fn split_keeps_sides_apart_and_mute_silences_the_mic() {
+        let mut f = Fake { mic: (0..800).map(|_| 0.5).collect(), sys: (0..400).map(|_| -0.25).collect() };
+        let s = next_split(&mut f, false);
+        assert_eq!((s.mic.len(), s.sys.len()), (800, 800));
+        assert_eq!(s.mic[0], 0.5);
+        assert_eq!(s.sys[0], -0.25);
+        assert_eq!(s.sys[799], 0.0, "short system audio is padded with silence");
+        assert_eq!(to_pcm16(&s.mic).len(), 1600);
+        let mut g = Fake { mic: (0..800).map(|_| 0.5).collect(), sys: VecDeque::new() };
+        assert!(next_split(&mut g, true).mic.iter().all(|x| *x == 0.0));
+        assert!(level(&[0.5; 100]) > 0.9 && level(&[0.0; 100]) == 0.0);
     }
 
     #[test]

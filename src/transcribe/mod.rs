@@ -29,6 +29,8 @@ pub mod config {
     pub const CHUNK_SAMPLES: usize = (SAMPLE_RATE * CHUNK_MS / 1000) as usize;
     /// Pricing page (Nov 2026): $0.30/h model + $0.12/h speaker labels.
     pub const DEFAULT_RATE_PER_HOUR: f64 = 0.42;
+    /// The microphone session needs no speaker labels: $0.30/h.
+    pub const RATE_PLAIN_PER_HOUR: f64 = 0.30;
     pub const DEFAULT_MONTHLY_BUDGET: f64 = 15.0;
     /// Provider maximum session length is 3 hours; roll over to a new connection before.
     pub const MAX_SESSION_SECS: u64 = 3 * 3600;
@@ -43,7 +45,24 @@ pub mod config {
     pub const MAX_TURNS_IN_MEMORY: usize = 500;
 }
 
-/// Metadata-only log line (never transcript text or audio).
+static LOG_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Where log lines go: `<data folder>/transcription.log` (kept under 1 MB).
+pub fn set_log_dir(dir: &std::path::Path) {
+    let _ = LOG_FILE.set(dir.join("transcription.log"));
+}
+
+/// Metadata-only log line (never transcript text or audio): events, durations, error codes.
 pub fn log(msg: &str) {
-    eprintln!("[transcription] {msg}");
+    let line = format!("{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    eprintln!("[transcription] {line}");
+    if let Some(p) = LOG_FILE.get() {
+        if std::fs::metadata(p).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+            let _ = std::fs::rename(p, p.with_extension("log.old"));
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            use std::io::Write;
+            let _ = writeln!(f, "{line}");
+        }
+    }
 }

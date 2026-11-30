@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 
 #[derive(Default, Serialize, Deserialize, Debug, Clone)]
 pub struct UsageTracker {
-    /// "YYYY-MM" → seconds of session time.
+    /// "YYYY-MM" → seconds of session time (all streams).
     pub months: BTreeMap<String, f64>,
+    /// "YYYY-MM" → dollars, each stream at its own rate (the microphone has no speaker labels).
+    #[serde(default)]
+    pub costs: BTreeMap<String, f64>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -44,9 +47,15 @@ impl UsageTracker {
         }
     }
 
-    pub fn add(&mut self, month: &str, seconds: f64) {
+    pub fn add(&mut self, month: &str, seconds: f64, rate_per_hour: f64) {
         if seconds > 0.0 {
+            // Months recorded before costs were kept get their cost at today's rate.
+            if !self.costs.contains_key(month) {
+                let before = self.months.get(month).copied().unwrap_or(0.0) / 3600.0 * rate_per_hour;
+                self.costs.insert(month.to_string(), before);
+            }
             *self.months.entry(month.to_string()).or_default() += seconds;
+            *self.costs.entry(month.to_string()).or_default() += seconds / 3600.0 * rate_per_hour;
             self.save();
         }
     }
@@ -56,7 +65,7 @@ impl UsageTracker {
     }
 
     pub fn cost(&self, month: &str, rate_per_hour: f64) -> f64 {
-        self.hours(month) * rate_per_hour
+        self.costs.get(month).copied().unwrap_or_else(|| self.hours(month) * rate_per_hour)
     }
 
     pub fn budget(&self, month: &str, rate_per_hour: f64, budget: f64) -> Budget {
@@ -83,16 +92,22 @@ mod tests {
         let dec = month_key(chrono::Local.with_ymd_and_hms(2026, 12, 1, 0, 1, 0).unwrap());
         assert_eq!(nov, "2026-11");
         assert_eq!(dec, "2026-12");
-        u.add(&nov, 31.2 * 3600.0);
+        u.add(&nov, 31.2 * 3600.0, 0.27);
         assert!((u.cost(&nov, 0.27) - 8.424).abs() < 1e-9);
         assert_eq!(u.hours(&dec), 0.0, "a new month starts at zero");
         assert_eq!(u.budget(&nov, 0.27, 15.0), Budget::Ok);
-        u.add(&nov, 14.0 * 3600.0); // 45.2 h ≈ $12.20 (81 %)
+        u.add(&nov, 14.0 * 3600.0, 0.27); // 45.2 h ≈ $12.20 (81 %)
         assert_eq!(u.budget(&nov, 0.27, 15.0), Budget::Warning);
-        u.add(&nov, 12.0 * 3600.0); // 57.2 h ≈ $15.44
+        u.add(&nov, 12.0 * 3600.0, 0.27); // 57.2 h ≈ $15.44
         assert_eq!(u.budget(&nov, 0.27, 15.0), Budget::Reached);
         assert_eq!(u.budget(&dec, 0.27, 0.01), Budget::Ok);
-        u.add(&dec, 60.0);
+        u.add(&dec, 60.0, 0.42);
         assert_eq!(u.budget(&dec, 0.42, 0.001), Budget::Reached);
+        // Two streams at different rates: microphone $0.30/h, call audio $0.42/h.
+        let jan = "2027-01";
+        u.add(jan, 3600.0, 0.30);
+        u.add(jan, 3600.0, 0.42);
+        assert!((u.cost(jan, 0.42) - 0.72).abs() < 1e-9);
+        assert!((u.hours(jan) - 2.0).abs() < 1e-9);
     }
 }

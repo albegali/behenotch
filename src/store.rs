@@ -123,6 +123,14 @@ pub struct Settings {
     pub tr_hotkey: u8,
     /// Also copy the transcript here every 10 s while live and at the end (empty = off).
     pub tr_export_dir: String,
+    /// Transcribe my microphone and the call audio separately (two sessions, "Me" vs others).
+    pub tr_separate: bool,
+    /// Echo cancellation and noise suppression on the microphone.
+    pub tr_aec: bool,
+    /// Microphone to use (device UID; empty = follow the system default).
+    pub tr_mic_uid: String,
+    /// $/h for the microphone session (no speaker labels).
+    pub tr_rate_mic: f64,
 }
 
 /// The person's Obsidian vault folder for live transcripts, when it exists on this Mac.
@@ -175,6 +183,10 @@ impl Default for Settings {
             tr_apps: crate::transcribe::detect::DEFAULT_APPS.into(),
             tr_hotkey: 0,
             tr_export_dir: default_export_dir(),
+            tr_separate: true,
+            tr_aec: true,
+            tr_mic_uid: String::new(),
+            tr_rate_mic: crate::transcribe::config::RATE_PLAIN_PER_HOUR,
         }
     }
 }

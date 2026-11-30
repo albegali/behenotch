@@ -24,7 +24,12 @@ extern "C" {
     fn nd_cal_fetch_json(a: f64, b: f64) -> *mut c_char;
     fn nd_mic_auth() -> c_int;
     fn nd_mic_request();
-    fn nd_audio_start(mode: c_int, cb: AudioCb) -> c_int;
+    fn nd_audio_start(mode: c_int, cb: AudioCb, mic_uid: *const c_char, aec: c_int) -> c_int;
+    fn nd_audio_age_ms(source: c_int) -> f64;
+    fn nd_audio_aec_active() -> c_int;
+    fn nd_audio_restart(source: c_int, mic_uid: *const c_char, aec: c_int);
+    fn nd_audio_inputs() -> *mut c_char;
+    fn nd_run_loop_for(secs: f64);
     fn nd_audio_stop();
     fn nd_audio_errors() -> c_int;
     fn nd_mic_users() -> *mut c_char;
@@ -191,8 +196,52 @@ pub fn mic_request() {
 
 /// Start capturing: 0 microphone + system audio, 1 microphone only, 2 system audio only.
 /// Samples arrive at 16 kHz mono through `cb` (source 0 = microphone, 1 = system).
-pub fn audio_start(mode: i32, cb: AudioCb) -> bool {
-    unsafe { nd_audio_start(mode, cb) == 0 }
+pub fn audio_start(mode: i32, cb: AudioCb, mic_uid: &str, aec: bool) -> bool {
+    let u = cstr(mic_uid);
+    unsafe { nd_audio_start(mode, cb, u.as_ptr(), aec as c_int) == 0 }
+}
+
+/// Milliseconds since a source (0 microphone, 1 system audio) last delivered audio; None when off.
+pub fn audio_age_ms(source: i32) -> Option<f64> {
+    let v = unsafe { nd_audio_age_ms(source) };
+    (v >= 0.0).then_some(v)
+}
+
+pub fn audio_aec_active() -> bool {
+    unsafe { nd_audio_aec_active() != 0 }
+}
+
+/// Restart one source: 0 microphone (with a new device / echo setting), 1 system audio.
+pub fn audio_restart(source: i32, mic_uid: &str, aec: bool) {
+    let u = cstr(mic_uid);
+    unsafe { nd_audio_restart(source, u.as_ptr(), aec as c_int) }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InputDevice {
+    pub uid: String,
+    pub name: String,
+    /// builtin, bluetooth, usb, virtual, iphone, other
+    pub transport: String,
+    pub is_default: bool,
+}
+
+/// Microphones and other recording devices (aggregate devices left out).
+pub fn audio_inputs() -> Vec<InputDevice> {
+    let Some(json) = take_string(unsafe { nd_audio_inputs() }) else { return Vec::new() };
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| InputDevice {
+                    uid: x["uid"].as_str().unwrap_or("").into(),
+                    name: x["name"].as_str().unwrap_or("").into(),
+                    transport: x["transport"].as_str().unwrap_or("other").into(),
+                    is_default: x["default"].as_bool().or_else(|| x["default"].as_i64().map(|n| n != 0)).unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 pub fn audio_stop() {
     unsafe { nd_audio_stop() }
@@ -363,4 +412,9 @@ pub fn media_info() -> Option<(String, Option<Vec<u8>>)> {
 /// 2 play/pause, 4 next, 5 previous
 pub fn media_command(cmd: i32) -> bool {
     unsafe { nd_media_command(cmd) == 1 }
+}
+
+/// Run the main run loop for a moment (command-line tools that use Core Audio callbacks).
+pub fn run_loop_for(secs: f64) {
+    unsafe { nd_run_loop_for(secs) }
 }
