@@ -86,7 +86,10 @@ pub struct Settings {
     pub tint: usize,
     pub hidden_tabs: Vec<Tab>,
     // Microsoft To Do (Microsoft Graph)
+    /// Only read to move old values into the Keychain; never written to the file.
+    #[serde(skip_serializing)]
     pub todo_client_id: String,
+    #[serde(skip_serializing)]
     pub todo_tenant: String,
     // Weather
     pub weather_provider: usize,
@@ -133,14 +136,15 @@ pub struct Settings {
     pub tr_rate_mic: f64,
 }
 
-/// The person's Obsidian vault folder for live transcripts, when it exists on this Mac.
+/// Default folder for copies of live transcripts: none, unless the environment variable
+/// `BEHENOTCH_EXPORT_DIR` names one (`~/` is expanded). Each person sets their own in
+/// Settings › Transcription; nothing machine-specific is built in.
 fn default_export_dir() -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let p = PathBuf::from(&home).join("Library/Mobile Documents/com~apple~CloudDocs/GSoM-Vault/70-Meetings/live-transcripts");
-    if p.parent().map(|d| d.is_dir()).unwrap_or(false) {
-        p.to_string_lossy().to_string()
-    } else {
-        String::new()
+    let Ok(v) = std::env::var("BEHENOTCH_EXPORT_DIR") else { return String::new() };
+    let v = v.trim();
+    match v.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest).to_string_lossy().to_string(),
+        None => v.to_string(),
     }
 }
 
@@ -159,7 +163,7 @@ impl Default for Settings {
             todo_client_id: String::new(),
             todo_tenant: "common".into(),
             weather_provider: 0,
-            weather_city: "Milano".into(),
+            weather_city: String::new(),
             weather_fahrenheit: false,
             wk_team_id: String::new(),
             wk_key_id: String::new(),

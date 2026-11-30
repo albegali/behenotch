@@ -193,8 +193,8 @@ fn sample_state(dir: PathBuf) -> ClipState {
         pinned,
     };
     let mut items = vec![
-        t(1, "Via Lambruschini 4/B, 20156 Milano", "Notes", 86000, true),
-        t(2, "IT60 X054 2811 1010 0000 0123 456", "Safari", 172000, true),
+        t(1, "1 Example Street, Springfield", "Notes", 86000, true),
+        t(2, "Order #48213 · tracking 1Z999AA10123456784", "Safari", 172000, true),
         t(3, "Thanks for the update — I'll review the deck tonight.", "Outlook", 30, false),
         t(4, "https://teams.microsoft.com/l/meetup-join/sample", "Microsoft Teams", 300, false),
         t(5, "SELECT name, total FROM orders WHERE total > 100;", "Terminal", 900, false),

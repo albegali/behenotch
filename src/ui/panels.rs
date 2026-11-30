@@ -914,7 +914,7 @@ impl NotchApp {
             return;
         }
         self.weather.configure(weather_config(&self.settings));
-        let _ = self.todo_tx.send(todo::Cmd::Configure { client_id: self.settings.todo_client_id.clone(), tenant: self.settings.todo_tenant.clone() });
+        let _ = self.todo_tx.send(todo::Cmd::Configure { client_id: self.todo_saved.0.clone(), tenant: self.todo_saved.1.clone() });
         *self.media.enabled.lock().unwrap() = self.settings.media_enabled;
         self.shots.set_folder(&self.settings.shots_folder);
         clipboard::ENABLED.store(self.settings.clipboard_enabled, Ordering::Relaxed);
@@ -1160,11 +1160,30 @@ impl NotchApp {
                 let status = me.todo.lock().unwrap().status.clone();
                 card(ui, 14.0, |ui| {
                     section(ui, "MICROSOFT TO DO · MICROSOFT GRAPH");
-                    field(ui, "Application (client) ID", &mut me.settings.todo_client_id, "00000000-0000-0000-0000-000000000000", fw);
-                    field(ui, "Tenant (common, organizations or your tenant ID)", &mut me.settings.todo_tenant, "common", fw);
+                    let saved = !me.todo_saved.0.is_empty();
+                    ui.label(RichText::new("Application (client) ID").size(12.0).color(DIM));
+                    let hint = if saved { "Saved in the Keychain — paste to replace" } else { "00000000-0000-0000-0000-000000000000" };
+                    ui.add(egui::TextEdit::singleline(&mut me.todo_id_input).hint_text(hint).desired_width(fw).password(true));
+                    field(ui, "Tenant (common, organizations or your tenant ID)", &mut me.todo_tenant_input, "common", fw);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if quiet_button(ui, "Save").clicked() {
+                        let typed = !me.todo_id_input.trim().is_empty();
+                        let tenant_changed = me.todo_tenant_input.trim() != me.todo_saved.1;
+                        if quiet_button(ui, "Save").clicked() && !shot && (typed || (saved && tenant_changed)) {
+                            let id = if typed { me.todo_id_input.trim().to_string() } else { me.todo_saved.0.clone() };
+                            let tenant = if me.todo_tenant_input.trim().is_empty() { "common".to_string() } else { me.todo_tenant_input.trim().to_string() };
+                            if todo::save_config(&id, &tenant) {
+                                me.todo_saved = (id, tenant);
+                                me.todo_id_input.clear();
+                                me.toast("Saved in the Keychain");
+                                apply = true;
+                            }
+                        }
+                        if saved && quiet_button(ui, "Remove").clicked() && !shot {
+                            todo::save_config("", "");
+                            me.todo_saved = (String::new(), "common".into());
+                            me.todo_tenant_input = "common".into();
+                            let _ = me.todo_tx.send(todo::Cmd::SignOut);
                             apply = true;
                         }
                         match &status {
@@ -1175,8 +1194,8 @@ impl NotchApp {
                                 }
                             }
                             _ => {
-                                if gold_button(ui, "Sign in", 70.0).clicked() && !shot && !me.settings.todo_client_id.trim().is_empty() {
-                                    let _ = me.todo_tx.send(todo::Cmd::Configure { client_id: me.settings.todo_client_id.clone(), tenant: me.settings.todo_tenant.clone() });
+                                if saved && gold_button(ui, "Sign in", 70.0).clicked() && !shot {
+                                    let _ = me.todo_tx.send(todo::Cmd::Configure { client_id: me.todo_saved.0.clone(), tenant: me.todo_saved.1.clone() });
                                     let _ = me.todo_tx.send(todo::Cmd::SignIn);
                                     me.settings.tab = Tab::Todo;
                                 }
@@ -1184,7 +1203,11 @@ impl NotchApp {
                         }
                     });
                     ui.label(
-                        RichText::new("Register an app in Azure Portal › App registrations, allow public client flows and add the delegated permission Tasks.ReadWrite. Your sign-in is kept in the Keychain.")
+                        RichText::new(if saved {
+                            "Application ID and tenant are saved in the macOS Keychain, like your sign-in."
+                        } else {
+                            "Register an app in Azure Portal › App registrations, allow public client flows and add the delegated permission Tasks.ReadWrite. The ID, tenant and sign-in are kept in the macOS Keychain."
+                        })
                             .size(11.0)
                             .color(FAINT),
                     );
@@ -1231,7 +1254,7 @@ impl NotchApp {
                         apply = true;
                     }
                     ui.add_space(4.0);
-                    field(ui, "City", &mut me.settings.weather_city, "Milano", fw);
+                    field(ui, "City", &mut me.settings.weather_city, "e.g. Milano", fw);
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut me.settings.weather_fahrenheit, RichText::new("Fahrenheit").size(13.0).color(CREAM)).changed() {
                             apply = true;

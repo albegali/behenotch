@@ -408,6 +408,10 @@ pub struct NotchApp {
     tr_hotkey_applied: Option<u8>,
     tr_inputs: Vec<crate::mac::InputDevice>,
     tr_inputs_at: Option<Instant>,
+    /// Microsoft To Do registration as saved in the Keychain, and what's being typed.
+    todo_saved: (String, String),
+    todo_id_input: String,
+    todo_tenant_input: String,
 }
 
 impl NotchApp {
@@ -437,7 +441,17 @@ impl NotchApp {
         if !shot && bundle::is_bundled() {
             mac::notify_setup();
         }
-        let (todo_state, todo_tx) = todo::start(ctx.clone(), shot, settings.todo_client_id.clone(), settings.todo_tenant.clone());
+        // Microsoft To Do app registration: Keychain only (older settings files are migrated).
+        let mut moved_todo = false;
+        if !shot && !settings.todo_client_id.trim().is_empty() {
+            if todo::save_config(&settings.todo_client_id, &settings.todo_tenant) {
+                settings.todo_client_id.clear();
+                settings.todo_tenant.clear();
+                moved_todo = true;
+            }
+        }
+        let (todo_id, todo_tenant) = if shot { (String::new(), "common".to_string()) } else { todo::saved_config() };
+        let (todo_state, todo_tx) = todo::start(ctx.clone(), shot, todo_id.clone(), todo_tenant.clone());
         let settings_snapshot = settings.clone();
         let transcription = transcribe::service::start(ctx.clone(), dir.clone());
         if shot {
@@ -458,6 +472,9 @@ impl NotchApp {
             let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
             Some(ctx.load_texture("behenotch-logo", ci, egui::TextureOptions::LINEAR))
         };
+        if moved_todo {
+            store::save_settings(&dir, &settings);
+        }
         NotchApp {
             cal: calendar::start(ctx.clone(), shot),
             feed: feed::start(ctx.clone(), shot),
@@ -518,6 +535,9 @@ impl NotchApp {
             tr_hotkey_applied: if shot { Some(settings_snapshot.tr_hotkey) } else { None },
             tr_inputs: Vec::new(),
             tr_inputs_at: None,
+            todo_tenant_input: todo_tenant.clone(),
+            todo_saved: (todo_id, todo_tenant),
+            todo_id_input: String::new(),
         }
     }
 

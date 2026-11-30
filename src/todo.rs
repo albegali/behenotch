@@ -14,6 +14,24 @@ use std::time::{Duration, Instant};
 const SCOPE: &str = "offline_access User.Read Tasks.ReadWrite";
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 const KC_REFRESH: &str = "msgraph-refresh-token";
+/// The app registration's Application (client) ID and tenant, kept in the Keychain.
+pub const KC_CLIENT_ID: &str = "msgraph-client-id";
+pub const KC_TENANT: &str = "msgraph-tenant";
+
+/// (client id, tenant) from the Keychain; tenant defaults to "common".
+pub fn saved_config() -> (String, String) {
+    let id = mac::keychain_get(KC_CLIENT_ID).unwrap_or_default();
+    let tenant = mac::keychain_get(KC_TENANT).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "common".into());
+    (id, tenant)
+}
+
+/// Store (or with an empty id, remove) the app registration in the Keychain.
+pub fn save_config(client_id: &str, tenant: &str) -> bool {
+    let a = mac::keychain_set(KC_CLIENT_ID, client_id.trim());
+    let t = if client_id.trim().is_empty() { "" } else { tenant.trim() };
+    let b = mac::keychain_set(KC_TENANT, t);
+    a && b
+}
 pub const REFRESH_EVERY: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug)]

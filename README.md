@@ -207,7 +207,14 @@ Microsoft asks every app to be registered once:
 | Alerts | Meeting reminders (minutes before), daily To Do reminder, test alert |
 | Transcription | AssemblyAI key and test, opt-out confirmation, audio source (Mic + System / Mic / System), keep local audio, transcript and copy folders, budget and rate, silence stop, meeting detection per app, start/stop shortcut (⌃⌥T or ⌃⌥⌘T) |
 
-API keys and sign-in tokens are stored in the **macOS Keychain**, never in files.
+API keys, the Microsoft To Do application ID and tenant, and sign-in tokens are stored in
+the **macOS Keychain**, never in files. Nothing specific to one Mac is built into the code:
+your city, folders and accounts live in your own settings
+(`~/Library/Application Support/BeheNotch/settings.json`) and the Keychain.
+
+Optional environment variable: `BEHENOTCH_EXPORT_DIR` sets the default folder that live
+transcripts are copied to (for example a synced notes vault); you can also set it in
+*Settings › Transcription*.
 
 ## Privacy
 

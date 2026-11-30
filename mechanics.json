@@ -187,8 +187,8 @@
     {
       "name": "weather default city",
       "group": "weather",
-      "value": "Milano",
-      "source": "person's reference picture"
+      "value": "",
+      "estimated": true
     },
     {
       "name": "WeatherKit token",

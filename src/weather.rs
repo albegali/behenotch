@@ -236,8 +236,11 @@ pub fn start(ctx: egui::Context, screenshot: bool, config: Config) -> Weather {
                     last = Instant::now();
                     st.lock().unwrap().loading = true;
                     ctx.request_repaint();
-                    let city = if c.city.trim().is_empty() { "Milano".to_string() } else { c.city.trim().to_string() };
+                    let city = c.city.trim().to_string();
                     let result = (|| {
+                        if city.is_empty() {
+                            return Err("Set your city in Settings › Integrations".to_string());
+                        }
                         if place.as_ref().map(|p| p.0 != city).unwrap_or(true) {
                             let (n, la, lo, tz) = geocode(&city)?;
                             place = Some((city.clone(), n, la, lo, tz));
