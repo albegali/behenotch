@@ -1,0 +1,10 @@
+# Build output
+/target/
+/dist/
+
+# Local test pictures (README screenshots live in docs/)
+/shots/
+
+# macOS and editors
+.DS_Store
+*.tmp

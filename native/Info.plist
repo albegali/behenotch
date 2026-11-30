@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key><string>BeheNotch</string>
+	<key>CFBundleExecutable</key><string>behenotch</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundleIdentifier</key><string>com.behenotch.app</string>
+	<key>CFBundleName</key><string>BeheNotch</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>2.1</string>
+	<key>CFBundleVersion</key><string>3</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>LSUIElement</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSCalendarsFullAccessUsageDescription</key><string>BeheNotch needs your permission to show your upcoming events.</string>
+	<key>NSCalendarsUsageDescription</key><string>BeheNotch needs your permission to show your upcoming events.</string>
+	<key>NSMicrophoneUsageDescription</key><string>BeheNotch listens to the microphone only while live transcription is on, and checks which apps use it to detect meetings.</string>
+	<key>NSAudioCaptureUsageDescription</key><string>BeheNotch records the meeting audio playing on this Mac (the other participants) only while live transcription is on.</string>
+	<key>NSAppleEventsUsageDescription</key><string>BeheNotch asks Mail or Outlook to open the message you clicked.</string>
+</dict>
+</plist>

@@ -1,0 +1,378 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "window level",
+      "group": "window",
+      "value": 27,
+      "source": "function 0x10002de88"
+    },
+    {
+      "name": "collection behaviour",
+      "group": "window",
+      "value": 337,
+      "source": "function 0x10002de88"
+    },
+    {
+      "name": "fallback notch width",
+      "group": "window",
+      "value": 185,
+      "unit": "pt",
+      "source": "function 0x10002fc7c"
+    },
+    {
+      "name": "fallback notch height",
+      "group": "window",
+      "value": 32,
+      "unit": "pt",
+      "source": "function 0x10002fc7c"
+    },
+    {
+      "name": "expand animation",
+      "group": "window",
+      "value": 0.28,
+      "unit": "s",
+      "source": "function 0x10000b180"
+    },
+    {
+      "name": "pointer poll",
+      "group": "window",
+      "value": 80,
+      "unit": "ms",
+      "source": "function 0x10000b180"
+    },
+    {
+      "name": "hover delay before expanding",
+      "group": "window",
+      "value": 0.5,
+      "unit": "s",
+      "source": "person's request"
+    },
+    {
+      "name": "collapse grace",
+      "group": "window",
+      "value": 0.35,
+      "unit": "s",
+      "estimated": true
+    },
+    {
+      "name": "screenshot width",
+      "group": "window",
+      "value": 900,
+      "unit": "pt",
+      "source": "function 0x10002ee0c"
+    },
+    {
+      "name": "screenshot height",
+      "group": "window",
+      "value": 420,
+      "unit": "pt",
+      "source": "function 0x10002ee0c"
+    },
+    {
+      "name": "calendar refresh",
+      "group": "calendar",
+      "value": 60,
+      "unit": "s",
+      "source": "function 0x10002ff30"
+    },
+    {
+      "name": "calendar permission poll",
+      "group": "calendar",
+      "value": 0.5,
+      "unit": "s",
+      "source": "function 0x10002ff30"
+    },
+    {
+      "name": "Teams colour",
+      "group": "calendar",
+      "value": "#6264A7",
+      "source": "function 0x10000a9f8"
+    },
+    {
+      "name": "Webex colour",
+      "group": "calendar",
+      "value": "#007AA3",
+      "source": "function 0x10000a9f8"
+    },
+    {
+      "name": "FaceTime colour",
+      "group": "calendar",
+      "value": "#34C759",
+      "source": "function 0x10000a9f8"
+    },
+    {
+      "name": "Zoom colour",
+      "group": "calendar",
+      "value": "#2D8CFF",
+      "estimated": true
+    },
+    {
+      "name": "notification refresh",
+      "group": "notifications",
+      "value": 5,
+      "unit": "s",
+      "source": "function 0x10003345c"
+    },
+    {
+      "name": "notification query limit",
+      "group": "notifications",
+      "value": 400,
+      "source": "function 0x100034764"
+    },
+    {
+      "name": "mac epoch offset",
+      "group": "notifications",
+      "value": 978307200,
+      "unit": "s",
+      "source": "Core Data reference date"
+    },
+    {
+      "name": "open exact item",
+      "group": "notifications",
+      "value": "payload URL, Teams thread link, Mail/Outlook by subject, else app",
+      "estimated": true
+    },
+    {
+      "name": "clipboard history size",
+      "group": "clipboard",
+      "value": 50,
+      "source": "person's request"
+    },
+    {
+      "name": "clipboard pins",
+      "group": "clipboard",
+      "value": 5,
+      "source": "person's request"
+    },
+    {
+      "name": "clipboard poll",
+      "group": "clipboard",
+      "value": 0.5,
+      "unit": "s",
+      "estimated": true
+    },
+    {
+      "name": "To Do refresh",
+      "group": "todo",
+      "value": 120,
+      "unit": "s",
+      "estimated": true
+    },
+    {
+      "name": "To Do scopes",
+      "group": "todo",
+      "value": "offline_access User.Read Tasks.ReadWrite",
+      "source": "Microsoft Graph To Do API"
+    },
+    {
+      "name": "To Do sign-in",
+      "group": "todo",
+      "value": "OAuth device code flow, refresh token in Keychain",
+      "source": "Microsoft identity platform"
+    },
+    {
+      "name": "weather refresh",
+      "group": "weather",
+      "value": 15,
+      "unit": "min",
+      "estimated": true
+    },
+    {
+      "name": "weather default provider",
+      "group": "weather",
+      "value": "Open-Meteo",
+      "estimated": true
+    },
+    {
+      "name": "weather default city",
+      "group": "weather",
+      "value": "Milano",
+      "source": "person's reference picture"
+    },
+    {
+      "name": "WeatherKit token",
+      "group": "weather",
+      "value": "ES256 JWT, 1 h",
+      "source": "WeatherKit REST API"
+    },
+    {
+      "name": "media poll",
+      "group": "media",
+      "value": 1.5,
+      "unit": "s",
+      "estimated": true
+    },
+    {
+      "name": "screenshots shown",
+      "group": "screenshots",
+      "value": 12,
+      "estimated": true
+    },
+    {
+      "name": "screenshot folder rescan",
+      "group": "screenshots",
+      "value": 4,
+      "unit": "s",
+      "estimated": true
+    },
+    {
+      "name": "OCR languages",
+      "group": "screenshots",
+      "value": "it-IT, en-US",
+      "source": "person's languages"
+    },
+    {
+      "name": "meeting reminder lead",
+      "group": "alerts",
+      "value": 5,
+      "unit": "min",
+      "estimated": true
+    },
+    {
+      "name": "DEV opens with",
+      "group": "window",
+      "value": "hover + Option when the Applications copy runs",
+      "source": "person's request (two copies)"
+    },
+    {
+      "name": "transcription endpoint",
+      "group": "transcription",
+      "value": "wss://streaming.eu.assemblyai.com/v3/ws",
+      "source": "AssemblyAI docs: Streaming Endpoints and Data Zones"
+    },
+    {
+      "name": "transcription model",
+      "group": "transcription",
+      "value": "assemblyai-stt-3-7-realtime",
+      "source": "AssemblyAI docs: Model selection (spec's model no longer listed)"
+    },
+    {
+      "name": "audio format",
+      "group": "transcription",
+      "value": "pcm_s16le, 16000 Hz, mono",
+      "source": "person's spec"
+    },
+    {
+      "name": "audio chunk",
+      "group": "transcription",
+      "value": 50,
+      "unit": "ms",
+      "source": "person's spec; docs allow 20-1000 ms"
+    },
+    {
+      "name": "mix gain per source",
+      "group": "transcription",
+      "value": 0.7,
+      "estimated": true
+    },
+    {
+      "name": "rate",
+      "group": "transcription",
+      "value": 0.42,
+      "unit": "$/h",
+      "source": "AssemblyAI pricing page: $0.30 + $0.12 speaker labels"
+    },
+    {
+      "name": "monthly budget",
+      "group": "transcription",
+      "value": 15,
+      "unit": "$",
+      "source": "person's spec"
+    },
+    {
+      "name": "budget warning",
+      "group": "transcription",
+      "value": 0.8,
+      "source": "person's spec"
+    },
+    {
+      "name": "silence auto-stop",
+      "group": "transcription",
+      "value": 5,
+      "unit": "min",
+      "source": "person's spec"
+    },
+    {
+      "name": "silence countdown",
+      "group": "transcription",
+      "value": 30,
+      "unit": "s",
+      "source": "person's spec"
+    },
+    {
+      "name": "max session",
+      "group": "transcription",
+      "value": 3,
+      "unit": "h",
+      "source": "AssemblyAI docs: close code 3008"
+    },
+    {
+      "name": "rollover after",
+      "group": "transcription",
+      "value": 170,
+      "unit": "min",
+      "estimated": true
+    },
+    {
+      "name": "reconnect backoff",
+      "group": "transcription",
+      "value": "1, 2, 4 \u2026 30 s",
+      "source": "person's spec"
+    },
+    {
+      "name": "reconnect buffer",
+      "group": "transcription",
+      "value": 60,
+      "unit": "s",
+      "source": "person's spec"
+    },
+    {
+      "name": "backlog drain speed",
+      "group": "transcription",
+      "value": 1.5,
+      "unit": "x real time",
+      "estimated": true
+    },
+    {
+      "name": "terminate timeout",
+      "group": "transcription",
+      "value": 5,
+      "unit": "s",
+      "source": "person's spec"
+    },
+    {
+      "name": "turns kept in memory",
+      "group": "transcription",
+      "value": 500,
+      "source": "person's spec"
+    },
+    {
+      "name": "UI updates",
+      "group": "transcription",
+      "value": 10,
+      "unit": "per s max",
+      "source": "person's spec"
+    },
+    {
+      "name": "meeting detection poll",
+      "group": "transcription",
+      "value": 2,
+      "unit": "s",
+      "source": "person's spec"
+    },
+    {
+      "name": "meeting end grace",
+      "group": "transcription",
+      "value": 45,
+      "unit": "s",
+      "source": "person's spec"
+    },
+    {
+      "name": "low language confidence",
+      "group": "transcription",
+      "value": 0.5,
+      "source": "person's spec"
+    }
+  ]
+}
