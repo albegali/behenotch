@@ -22,8 +22,8 @@ tab show both sides live.
 
 
 Click **● Start transcription** in the Transcribe tab (or accept the "Meeting detected"
-prompt). Both sides of the call are transcribed live, with speaker labels (Speaker A, B…)
-and the language of each turn. Mac dictation (Apple Speech) has been removed.
+prompt). Both sides of the call are transcribed live: your microphone as **Me**, the call
+with speaker labels (Speaker A, B…), and the language of each turn.
 
 ## Setup
 
@@ -58,7 +58,9 @@ AssemblyAI bills streaming by **session time** (the WebSocket is open), not by s
 
 The spec's estimate ($0.27/h, ~$15 for 56 h) was for `universal-streaming-multilingual`,
 which the current docs no longer list. With the default $15 monthly budget the app blocks
-Start after about 36 h in a month; raise the budget or the rate in Settings if needed.
+Start after about 20 h in a month with me + call apart ($0.72/h), or about 36 h with one
+mixed session ($0.42/h); raise the budget or the rates in Settings if needed. Each session
+is counted at its own rate (microphone $0.30/h, call or mixed $0.42/h).
 
 Guardrails:
 - The socket opens only on Start and closes on Stop; no idle connections.
@@ -74,11 +76,18 @@ Guardrails:
 ## Data flow
 
 ```
- Mac microphone ──┐                                   ┌─► notch panel (live text)
-                  ├─► mix → 16 kHz mono PCM16 ─► wss://streaming.eu.assemblyai.com/v3/ws
- Mac system audio ┘     (50 ms chunks, in memory)     └─► Turn messages ─► local files only:
-                                                          ~/Library/Application Support/BeheNotch/Transcripts/
+ Mac microphone ───► 16 kHz mono PCM16 ─► session 1 (no speaker labels) ──┐   "Me"
+                     (50 ms chunks,                                          ├─► turns merged by time
+ Mac system audio ─► in memory)       ─► session 2 (speaker labels)    ──┘   Speaker A, B…
+                                          both: wss://streaming.eu.assemblyai.com/v3/ws
+                                                    │
+                                                    ├─► notch panel (live text)
+                                                    └─► local files only:
+                                                        ~/Library/Application Support/BeheNotch/Transcripts/
 ```
+
+With *Keep me and the others apart* off, both sides are mixed into one session with speaker
+labels.
 
 - EU endpoint only (`config::HOST`), hard-coded; there is no fallback to the US or edge
   endpoints. If the EU host can't be reached the app shows an error and retries the EU host.
@@ -112,15 +121,21 @@ JSON:
                "provider": "AssemblyAI", "endpoint": "streaming.eu.assemblyai.com",
                "model": "assemblyai-stt-3-7-realtime", "provider_session_ids": ["…"],
                "languages": ["it", "en"], "calendar_event": "Weekly sync",
-               "speakers": { "A": "Me" } },
-  "turns": [ { "turn_order": 0, "connection": 0, "speaker": "A", "speaker_name": "Me",
+               "speakers": { "B": "Giulia" } },
+  "turns": [ { "turn_order": 0, "connection": 0, "source": "microphone",
+               "speaker": "ME", "speaker_name": "Me",
                "language_code": "it", "language_confidence": 0.96,
-               "start_ms": 4000, "end_ms": 8000, "text": "…" } ],
+               "start_ms": 4000, "end_ms": 8000, "text": "…" },
+             { "turn_order": 0, "connection": 1, "source": "system",
+               "speaker": "B", "speaker_name": "Giulia", "language_code": "en", "…": "…" } ],
   "gaps": [ { "at_ms": 912000, "lost_seconds": 12.5 } ]
 }
 ```
-`start_ms`/`end_ms` count from the start of the session. `gaps` mark audio that could not be
-sent (network down longer than the 60 s buffer). Speaker renames apply to both files.
+`start_ms`/`end_ms` count from the start of the session. `source` is `microphone` (always
+speaker `ME`), `system` (the call, speakers `A`, `B`… or `UNKNOWN`) or `mixed`. `speakers`
+lists only the renamed labels. `gaps` mark audio that could not be sent (network down longer
+than the 60 s buffer). Speaker renames apply to both files. If audio can't be started, no
+file is left behind.
 
 ## Meeting detection
 
@@ -128,8 +143,10 @@ sent (network down longer than the 60 s buffer). Speaker renames apply to both f
   (`kAudioHardwarePropertyProcessObjectList` + `kAudioProcessPropertyIsRunningInput`).
   Allow-list (editable): `us.zoom.xos`, `com.microsoft.teams2`, `com.microsoft.teams`,
   `com.cisco.webexmeetingsapp` — matched by prefix so helper processes count.
-- Browsers (Chrome, Arc, Edge, Brave, Safari) count only when a tab is on
-  `meet.google.com/<code>`, `teams.microsoft.com`, `teams.live.com` or `*.zoom.us/wc/…`.
+- Browsers (Chrome, Arc, Edge, Brave, Safari) count only while they use the microphone and
+  a tab is on `meet.google.com/<code>`, `teams.microsoft.com`, `teams.live.com`,
+  `teams.cloud.microsoft` or `*.zoom.us/wc/…`. Any Teams web page counts (a chat tab too),
+  so a browser using the mic for something else with Teams open is taken for a meeting.
 - Per app: *Ask* (default: "Meeting detected in Zoom — Transcribe?" with Start / Not now /
   Always for Zoom), *Auto*, or *Ignore*.
 - When the meeting app releases the mic, a session that was started for that meeting keeps
@@ -163,7 +180,10 @@ sent (network down longer than the 60 s buffer). Speaker renames apply to both f
   are missing.
 - System audio needs macOS 14.2+; on 14.0–14.1 only the microphone is transcribed and
   meeting detection only knows "some app is using the mic" (no prompt is shown).
-- Echo cancellation isn't applied; headphones are recommended.
+- Echo cancellation (Apple's voice processing) is on by default for the microphone; if it
+  gives only silence with a device, it is turned off for that session. Headphones are still
+  recommended: a microphone turn that repeats the call is dropped, but not every echo is
+  caught.
 - Keyterms prompting (a paid extra) is not enabled.
 - Cost depends on session time; forgetting to stop is the main risk (mitigated by silence
   stop, sleep/lock stop, meeting-end stop and the budget cap).
@@ -180,5 +200,7 @@ PCM16, 50 ms chunks, `AudioInput` trait), `model` (partial→final turns, speake
 stop), `detect` (meeting detection). `native/audio.m` — microphone, system-audio tap,
 mic users, sleep/lock and shortcut. UI: `src/ui/live.rs`.
 
-Tests: `cargo test` (message decoding, partial→final, speaker colours and renames, usage
-month rollover and budget thresholds, PCM16 16 kHz 50 ms chunks, file writing, meeting URLs).
+Tests: `cargo test` covers the whole module (message decoding, partial→final, speakers and
+renames, echo dropping, usage and budget, PCM16 chunks, files, meeting detection, and the
+service state machine with fake audio and fake AssemblyAI connections: reconnection,
+rollover, silence stop, errors).

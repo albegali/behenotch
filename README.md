@@ -103,8 +103,9 @@ Applications:
 open /Applications/BeheNotch.app
 ```
 
-You can also start `./target/release/behenotch` once and press **Install BeheNotch in
-Applications** in *Settings › General*.
+You can also start `./target/release/behenotch` once and press **Open the BeheNotch DEV
+app** in *Settings › General*; from the DEV copy, **Update BeheNotch in Applications**
+installs it in Applications.
 
 > [!TIP]
 > To start it automatically, turn on **Open BeheNotch at login** in *Settings › General*.
@@ -151,8 +152,9 @@ Screenshots · Calendar · Transcribe · Notifications · Clipboard · Settings.
 
 While it runs you see each finished turn as
 `Speaker A · IT · 00:12:34 — text`, the turn being spoken in grey italics, and a
-**Jump to live** button if you scroll up. Click a speaker label to rename it (for example
-"Me"). **Copy text**, **Copy Markdown**, **Show file** and **Clear** are on the right.
+**Jump to live** button if you scroll up. Click a speaker label on a finished turn to rename
+that speaker (for example "Giulia"). **Copy** (plain text), **Markdown**, **File** (shows the
+transcript in Finder) and **Clear** (clears the view, the file stays) are on the right.
 With the panel closed, the latest line shows under the notch.
 
 It stops when you press **■ Stop**, after 5 minutes without speech (with a 30-second
@@ -302,7 +304,9 @@ docs/              logo, screenshots, transcription reference
 ```
 
 Command-line options: `--screenshot <file.png>`, `--tab <name>`, `--make-bundle <path>`,
-`--make-dev-bundle <path>`, `--export-logo <file.png>`.
+`--make-dev-bundle <path>`, `--export-logo <file.png>`, and `--diagnose-audio` (lists the
+recording devices and the microphone permission, records 4 s from both sides and prints
+sample counts and levels; add `--no-aec` to try without echo cancellation).
 
 ## Known limitations
 
