@@ -196,6 +196,32 @@ mod tests {
     }
 
     #[test]
+    fn every_problem_has_words() {
+        let cases = [
+            (1008, "Insufficient funds", false, true),
+            (1008, "API key disabled", false, true),
+            (1008, "token expired", false, true),
+            (3008, "", true, false),
+            (3007, "", true, false),
+            (3006, "", true, false),
+            (3005, "", true, false),
+            (4000, "", true, false),
+            (4000, "weird", true, false),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for (code, text, retry, auth) in cases {
+            let p = explain(code, text);
+            assert_eq!((p.retry, p.auth), (retry, auth), "{code} {text}");
+            seen.insert(p.message);
+        }
+        assert_eq!(seen.len(), cases.len(), "each case has its own message");
+        // A partial whose transcript is longer than its words shows the transcript.
+        let ServerMsg::Turn(t) = parse(r#"{"type":"Turn","turn_order":1,"transcript":"hello world","words":[{"text":"hello"}]}"#).unwrap() else { panic!() };
+        assert_eq!((t.live_text().as_str(), t.start_ms(), t.end_ms()), ("hello world", 0, 0));
+        assert!(parse("{").is_none());
+    }
+
+    #[test]
     fn url_is_eu_only() {
         let u = url(true);
         assert!(url(false).contains("speaker_labels=false"));

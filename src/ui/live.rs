@@ -75,7 +75,7 @@ impl NotchApp {
         (u.budget(&month, self.settings.tr_rate, self.settings.tr_budget), u.hours(&month), u.cost(&month, self.settings.tr_rate))
     }
 
-    fn current_event_title(&self) -> Option<String> {
+    pub(super) fn current_event_title(&self) -> Option<String> {
         let now = Local::now().timestamp();
         let c = self.cal.lock().unwrap();
         if c.access != Access::Granted {
@@ -482,7 +482,7 @@ impl NotchApp {
 
         // Messages
         let warn = Color32::from_rgb(235, 170, 90);
-        let mut msg_row = |ui: &mut egui::Ui, text: &str, color: Color32, actions: &mut dyn FnMut(&mut egui::Ui)| {
+        let msg_row = |ui: &mut egui::Ui, text: &str, color: Color32, actions: &mut dyn FnMut(&mut egui::Ui)| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(text).size(12.0).color(color));
                 actions(ui);
@@ -598,7 +598,7 @@ impl NotchApp {
             let at_bottom = out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - 8.0;
             if !at_bottom {
                 let pill = Rect::from_center_size(pos2(box_rect.center().x, box_rect.bottom() - 22.0), vec2(120.0, 26.0));
-                let r = ui.interact(pill, ui.id().with("jump-live"), Sense::click());
+                let r = ui.interact(pill, ui.scope_id().with("jump-live"), Sense::click());
                 ui.painter().rect_filled(pill, CornerRadius::same(13), gold());
                 ui.painter().text(pill.center(), Align2::CENTER_CENTER, "Jump to live ↓", FontId::proportional(12.0), ink());
                 if r.clicked() {
@@ -615,11 +615,12 @@ impl NotchApp {
             ui.spacing_mut().item_spacing.x = 6.0;
             let color = if speaker == crate::transcribe::model::ME { gold() } else { speaker_color(tr.speaker_index(speaker)) };
             let name = tr.speaker_name(speaker);
-            let editing = self.tr_renaming.as_ref().map(|(l, _)| l == speaker).unwrap_or(false) && !partial;
+            // Only on the turn that was clicked: one field, so it keeps the focus.
+            let editing = self.tr_renaming.as_ref().map(|(l, _, at)| l == speaker && *at == at_ms).unwrap_or(false) && !partial;
             if editing {
                 let mut done = false;
                 let mut cancel = false;
-                if let Some((_, buf)) = &mut self.tr_renaming {
+                if let Some((_, buf, _)) = &mut self.tr_renaming {
                     let r = ui.add(egui::TextEdit::singleline(buf).desired_width(90.0).font(FontId::proportional(12.0)));
                     if !r.has_focus() && !r.lost_focus() {
                         r.request_focus();
@@ -633,7 +634,7 @@ impl NotchApp {
                     }
                 }
                 if done {
-                    if let Some((label, n)) = self.tr_renaming.take() {
+                    if let Some((label, n, _)) = self.tr_renaming.take() {
                         self.tr.send(TrCmd::Rename { label, name: n });
                     }
                 }
@@ -646,9 +647,10 @@ impl NotchApp {
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(7))
                     .min_size(vec2(0.0, 20.0));
-                let r = ui.add_enabled(!partial || true, chip).on_hover_text("Click to rename this speaker (this session only)");
+                // A turn still being spoken is replaced when it ends: rename from a finished one.
+                let r = ui.add_enabled(!partial, chip).on_hover_text("Click to rename this speaker (this session only)");
                 if r.clicked() {
-                    self.tr_renaming = Some((speaker.to_string(), name.clone()));
+                    self.tr_renaming = Some((speaker.to_string(), name.clone(), at_ms));
                 }
             }
             if let Some(l) = lang {

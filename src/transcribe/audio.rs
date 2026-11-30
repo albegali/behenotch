@@ -110,6 +110,12 @@ impl AudioInput for MacAudio {
     }
 }
 
+/// How long `diagnose` records (a moment in unit tests).
+#[cfg(not(test))]
+const DIAGNOSE_FOR: std::time::Duration = std::time::Duration::from_secs(4);
+#[cfg(test)]
+const DIAGNOSE_FOR: std::time::Duration = std::time::Duration::from_millis(60);
+
 /// Print what the Mac reports and record 4 s from both sides (metadata only: device names,
 /// sample counts and levels). Used to find out why a side stays silent.
 pub fn diagnose() {
@@ -127,10 +133,11 @@ pub fn diagnose() {
     }
     println!("echo cancellation active: {}", a.echo_cancelling());
     let (mut mic_n, mut sys_n, mut mic_peak, mut sys_peak) = (0usize, 0usize, 0f32, 0f32);
-    // Something for the call-audio side to hear.
+    // Something for the call-audio side to hear (not in unit tests).
+    #[cfg(not(test))]
     let _ = std::process::Command::new("/usr/bin/afplay").args(["-v", "0.3", "/System/Library/Sounds/Submarine.aiff"]).spawn();
     let t = std::time::Instant::now();
-    while t.elapsed() < std::time::Duration::from_secs(4) {
+    while t.elapsed() < DIAGNOSE_FOR {
         // Let the main run loop deliver Core Audio / AVFoundation work.
         crate::mac::run_loop_for(0.05);
         let (m, s) = a.pop(16_000);
@@ -169,13 +176,6 @@ pub fn to_pcm16(samples: &[f32]) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out
-}
-
-/// One 50 ms chunk ready to send: 800 samples → 1600 bytes.
-pub fn next_chunk(input: &mut dyn AudioInput) -> Vec<u8> {
-    let n = config::CHUNK_SAMPLES;
-    let (mic, sys) = input.pop(n);
-    to_pcm16(&mix(&mic, &sys, n))
 }
 
 /// Exactly `n` samples (padded with silence).
@@ -232,12 +232,17 @@ mod tests {
         assert_eq!(config::SAMPLE_RATE, 16_000);
         assert_eq!(config::CHUNK_SAMPLES, 800);
         let mut f = Fake { mic: (0..1000).map(|_| 0.5).collect(), sys: VecDeque::new() };
-        let c = next_chunk(&mut f);
+        // The mixed stream, as the service builds it: both sides, mixed, then PCM16.
+        let mixed = |f: &mut Fake| {
+            let s = next_split(f, false);
+            to_pcm16(&mix(&s.mic, &s.sys, config::CHUNK_SAMPLES))
+        };
+        let c = mixed(&mut f);
         assert_eq!(c.len(), 1600);
         let first = i16::from_le_bytes([c[0], c[1]]);
         assert_eq!(first, (0.35f32 * 32767.0).round() as i16);
         // Only 200 samples were left: the rest of the chunk is silence, never shorter.
-        let c2 = next_chunk(&mut f);
+        let c2 = mixed(&mut f);
         assert_eq!(c2.len(), 1600);
         assert_eq!(i16::from_le_bytes([c2[1598], c2[1599]]), 0);
     }
@@ -254,6 +259,93 @@ mod tests {
         let mut g = Fake { mic: (0..800).map(|_| 0.5).collect(), sys: VecDeque::new() };
         assert!(next_split(&mut g, true).mic.iter().all(|x| *x == 0.0));
         assert!(level(&[0.5; 100]) > 0.9 && level(&[0.0; 100]) == 0.0);
+    }
+
+    #[test]
+    fn mac_audio_explains_what_works() {
+        use crate::mac::fake::{reset, serial, state, take_calls};
+        let _g = serial();
+        reset();
+        let mut a = MacAudio;
+        let notice = |err: i32| {
+            state().audio_errors = err;
+            MacAudio.start(0, "", true).unwrap()
+        };
+        assert_eq!(notice(0), "");
+        assert!(notice(4).contains("14.2"));
+        assert!(notice(2).contains("Screen & System Audio Recording"));
+        assert!(notice(1).contains("system audio only"));
+        state().audio_start_ok = false;
+        let fail = |mode: u8, err: i32, mic: i32| {
+            let mut f = state();
+            f.audio_errors = err;
+            f.mic_auth = mic;
+            drop(f);
+            MacAudio.start(mode, "uid", false).unwrap_err()
+        };
+        assert!(fail(0, 1, 2).contains("Microphone access is off"));
+        assert!(fail(2, 4, 3).contains("macOS 14.2"));
+        assert!(fail(2, 2, 2).contains("couldn't record system audio"));
+        assert_eq!(fail(1, 1, 3), "No audio input could be started.");
+        take_calls();
+        a.restart(0, "usb", true);
+        a.stop();
+        assert_eq!(take_calls(), vec!["audio_restart 0 usb true".to_string(), "audio_stop".into()]);
+        state().audio_age = [Some(12.0), None];
+        state().aec_active = true;
+        assert_eq!((a.age_ms(0), a.age_ms(1)), (Some(12.0), None));
+        assert!(a.echo_cancelling());
+        reset();
+    }
+
+    #[test]
+    fn native_samples_land_in_their_ring() {
+        use crate::mac::fake::{push_audio, reset, serial};
+        let _g = serial();
+        reset();
+        let mut a = MacAudio;
+        a.start(0, "", true).unwrap();
+        push_audio(0, &[0.5; 100]);
+        push_audio(1, &[0.25; 50]);
+        // Nothing (null pointer or no samples) is ignored.
+        on_audio(0, std::ptr::null(), 10);
+        on_audio(1, [1.0f32].as_ptr(), 0);
+        let (m, s) = a.pop(1000);
+        assert_eq!((m.len(), s.len()), (100, 50));
+        // Each side keeps at most 3 s: older audio is dropped.
+        push_audio(0, &vec![0.1; MAX_BACKLOG + 500]);
+        assert_eq!(a.pop(usize::MAX).0.len(), MAX_BACKLOG);
+        // A new start forgets old audio.
+        push_audio(1, &[0.3; 10]);
+        a.start(2, "", false).unwrap();
+        assert!(a.pop(100).1.is_empty());
+        reset();
+    }
+
+    #[test]
+    fn diagnose_prints_without_failing() {
+        use crate::mac::fake::{reset, serial, state};
+        let _g = serial();
+        reset();
+        state().inputs_json = Some(r#"[{"uid":"a","name":"MacBook Mic","transport":"builtin","default":true},{"uid":"b","name":"AirPods","transport":"bluetooth"}]"#.into());
+        state().audio_errors = 2;
+        diagnose();
+        state().audio_start_ok = false;
+        state().mic_auth = 9;
+        diagnose();
+        reset();
+    }
+
+    #[test]
+    fn helpers_at_the_edges() {
+        assert_eq!(pad(&[1.0, 2.0, 3.0], 2), vec![1.0, 2.0]);
+        assert_eq!(pad(&[], 3), vec![0.0; 3]);
+        assert_eq!(level(&[]), 0.0);
+        assert!((level(&[0.05; 10]) - 0.3).abs() < 1e-6);
+        let m = mix(&[-1.0; 4], &[-1.0; 2], 4);
+        assert!(m[0] < -0.8 && m[0] >= -1.0, "loud negatives are limited too");
+        assert!((m[3] + 0.7).abs() < 1e-6, "a shorter side counts as silence");
+        assert!(to_pcm16(&[]).is_empty());
     }
 
     #[test]

@@ -86,6 +86,27 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
+    fn usage_is_saved_and_old_months_get_a_cost() {
+        let dir = std::env::temp_dir().join(format!("bn-usage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join("transcription-usage.json"));
+        let mut u = UsageTracker::load(&dir);
+        u.add("2026-10", 0.0, 0.42); // nothing to count
+        assert!(u.months.is_empty());
+        u.add("2026-10", 1800.0, 0.42);
+        let back = UsageTracker::load(&dir);
+        assert!((back.cost("2026-10", 1.0) - 0.21).abs() < 1e-9);
+        // A file from before costs were kept: the first new session prices the old hours too.
+        std::fs::write(dir.join("transcription-usage.json"), r#"{"months":{"2026-09":3600.0}}"#).unwrap();
+        let mut old = UsageTracker::load(&dir);
+        assert!((old.cost("2026-09", 0.30) - 0.30).abs() < 1e-9);
+        old.add("2026-09", 3600.0, 0.42);
+        assert!((old.cost("2026-09", 0.0) - 0.84).abs() < 1e-9);
+        assert_eq!(old.budget("2026-09", 0.42, 0.0), Budget::Reached, "no budget means blocked");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn months_roll_over_and_budget_thresholds() {
         let mut u = UsageTracker::default();
         let nov = month_key(chrono::Local.with_ymd_and_hms(2026, 11, 30, 23, 59, 0).unwrap());

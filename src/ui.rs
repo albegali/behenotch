@@ -41,12 +41,16 @@ const RED: Color32 = Color32::from_rgb(214, 68, 58);
 
 mod live;
 mod panels;
+#[cfg(test)]
+mod tests;
 
 static ACCENT: AtomicUsize = AtomicUsize::new(0);
 static TINT: AtomicUsize = AtomicUsize::new(0);
 
-/// Accent colours: (name, accent, deep, text on accent)
-pub const ACCENTS: [(&str, [u8; 3], [u8; 3], [u8; 3]); 6] = [
+/// (name, accent, deep, text on accent)
+pub type Accent = (&'static str, [u8; 3], [u8; 3], [u8; 3]);
+/// Accent colours.
+pub const ACCENTS: [Accent; 6] = [
     ("Gold", [205, 168, 122], [112, 88, 62], [42, 32, 22]),
     ("Crimson", [206, 86, 72], [116, 44, 38], [255, 240, 232]),
     ("Rose", [222, 150, 160], [114, 66, 74], [46, 22, 28]),
@@ -291,7 +295,7 @@ fn segmented(ui: &mut egui::Ui, id: &str, width: f32, options: &[String], select
     let mut out = None;
     for (i, o) in options.iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, rect.height())).shrink(3.0);
-        let resp = ui.interact(r, ui.id().with((id, i)), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with((id, i)), Sense::click());
         let p = ui.painter();
         if i == selected {
             p.rect_filled(r, CornerRadius::same(10), gold());
@@ -401,7 +405,8 @@ pub struct NotchApp {
     tr_budget_override: bool,
     tr_show_tip: bool,
     tr_countdown_shown: bool,
-    tr_renaming: Option<(String, String)>,
+    /// (speaker label, name being typed, start of the turn whose chip was clicked).
+    tr_renaming: Option<(String, String, i64)>,
     tr_jump_live: bool,
     tr_key_input: String,
     tr_key_saved: Option<bool>,
@@ -443,12 +448,10 @@ impl NotchApp {
         }
         // Microsoft To Do app registration: Keychain only (older settings files are migrated).
         let mut moved_todo = false;
-        if !shot && !settings.todo_client_id.trim().is_empty() {
-            if todo::save_config(&settings.todo_client_id, &settings.todo_tenant) {
-                settings.todo_client_id.clear();
-                settings.todo_tenant.clear();
-                moved_todo = true;
-            }
+        if !shot && !settings.todo_client_id.trim().is_empty() && todo::save_config(&settings.todo_client_id, &settings.todo_tenant) {
+            settings.todo_client_id.clear();
+            settings.todo_tenant.clear();
+            moved_todo = true;
         }
         let (todo_id, todo_tenant) = if shot { (String::new(), "common".to_string()) } else { todo::saved_config() };
         let (todo_state, todo_tx) = todo::start(ctx.clone(), shot, todo_id.clone(), todo_tenant.clone());
@@ -709,7 +712,7 @@ impl NotchApp {
         for (i, (t, icon)) in tabs.iter().enumerate() {
             let c = pos2(rect.left() + slot * (i as f32 + 0.5), rect.center().y);
             let r = Rect::from_center_size(c, vec2((slot - 8.0).min(60.0), rect.height() - 10.0));
-            let resp = ui.interact(r, ui.id().with(("tab", i)), Sense::click()).on_hover_text(t.label());
+            let resp = ui.interact(r, ui.scope_id().with(("tab", i)), Sense::click()).on_hover_text(t.label());
             let selected = self.settings.tab == *t;
             if selected {
                 p.rect_filled(r, CornerRadius::same(12), gold_deep());
@@ -944,7 +947,7 @@ impl NotchApp {
         }
         ui.painter().text(pos2(inner_bg.right() - 40.0, inner_bg.top() + 14.0), Align2::RIGHT_CENTER, ago(n.time), FontId::proportional(11.5), FAINT);
         let check = Rect::from_center_size(pos2(inner_bg.right() - 20.0, inner_bg.top() + 14.0), vec2(20.0, 20.0));
-        let cresp = ui.interact(check, ui.id().with(("read", &n.key)), Sense::click()).on_hover_text("Mark as read");
+        let cresp = ui.interact(check, ui.scope_id().with(("read", &n.key)), Sense::click()).on_hover_text("Mark as read");
         let cc = if cresp.hovered() { gold() } else { FAINT };
         ui.painter().circle_stroke(check.center(), 8.0, Stroke::new(1.3, cc));
         ui.painter().add(Shape::line(
@@ -1076,8 +1079,8 @@ impl NotchApp {
 
         let pin_r = Rect::from_center_size(pos2(rect.right() - 50.0, rect.center().y), vec2(24.0, 24.0));
         let del_r = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(24.0, 24.0));
-        let presp = ui.interact(pin_r, ui.id().with(("pin", it.id)), Sense::click()).on_hover_text(if it.pinned { "Unpin" } else { "Pin (up to 5)" });
-        let dresp = ui.interact(del_r, ui.id().with(("del", it.id)), Sense::click()).on_hover_text("Remove");
+        let presp = ui.interact(pin_r, ui.scope_id().with(("pin", it.id)), Sense::click()).on_hover_text(if it.pinned { "Unpin" } else { "Pin (up to 5)" });
+        let dresp = ui.interact(del_r, ui.scope_id().with(("del", it.id)), Sense::click()).on_hover_text("Remove");
         if presp.hovered() {
             ui.painter().circle_filled(pin_r.center(), 12.0, hover_fill());
         }
@@ -1161,7 +1164,7 @@ fn event_row(ui: &mut egui::Ui, e: &CalEvent, now: i64, sample: bool, sep: bool)
     if let Some(m) = &e.meeting {
         let jr = Rect::from_min_size(pos2(rect.right() - 76.0 - join_w, rect.center().y - 13.0), vec2(join_w - 8.0, 26.0));
         let mut jc = ui.new_child(UiBuilder::new().max_rect(jr).layout(Layout::left_to_right(Align::Center)));
-        if gold_button(&mut jc, "Join", join_w - 8.0).on_hover_text(format!("Join on {}", m.service)).clicked() {
+        if join_button(&mut jc, m.service, join_w - 8.0).on_hover_text(format!("Join on {}", m.service)).clicked() {
             mac::open_url(&m.url);
         }
     }
@@ -1201,12 +1204,15 @@ pub fn weather_config(s: &Settings) -> weather::Config {
     }
 }
 
-fn short_service(s: &str) -> &str {
-    match s {
-        "Microsoft Teams" => "Teams",
-        "Google Meet" => "Meet",
-        other => other,
-    }
+/// "Join" in the meeting service's own colour (Teams purple, Zoom blue, Meet teal…).
+fn join_button(ui: &mut egui::Ui, service: &str, min_w: f32) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new("Join").size(12.5).color(Color32::WHITE))
+            .fill(rgb(calendar::service_color(service)))
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(9))
+            .min_size(vec2(min_w, 26.0)),
+    )
 }
 
 fn open_event(e: &CalEvent, sample: bool) {
@@ -1255,6 +1261,15 @@ impl eframe::App for NotchApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let view = Self::ns_view(frame);
+        self.frame_ui(ui, view);
+    }
+}
+
+impl NotchApp {
+    /// One frame of the notch. `view` is the window's NSView (None when there is no
+    /// native window, e.g. in tests).
+    fn frame_ui(&mut self, ui: &mut egui::Ui, view: Option<*mut std::ffi::c_void>) {
         let ctx = ui.ctx().clone();
         self.frames += 1;
         let shot = self.screenshot.is_some();
@@ -1263,7 +1278,7 @@ impl eframe::App for NotchApp {
             self.geometry = Some(mac::notch_geometry());
         }
         if !self.attached {
-            if let Some(v) = Self::ns_view(frame) {
+            if let Some(v) = view {
                 self.attached = mac::attach_window(v, WIN_W, WIN_H, shot);
             }
         }
@@ -1306,15 +1321,15 @@ impl eframe::App for NotchApp {
             self.draw_mock_desktop(ui, full, nh);
         }
 
-        let t_w = ctx.animate_value_with_time(egui::Id::new("w"), if self.expanded { PANEL_W } else { nw }, ANIM);
-        let t_h = ctx.animate_value_with_time(egui::Id::new("h"), if self.expanded { PANEL_H } else { nh }, ANIM);
+        let t_w = ctx.animate_value_with_time(egui::Id::unique("w"), if self.expanded { PANEL_W } else { nw }, ANIM);
+        let t_h = ctx.animate_value_with_time(egui::Id::unique("h"), if self.expanded { PANEL_H } else { nh }, ANIM);
         let progress = ((t_h - nh) / (PANEL_H - nh)).clamp(0.0, 1.0);
         let panel = Rect::from_min_size(pos2(center_x - t_w / 2.0, 0.0), vec2(t_w, t_h));
         let notch = Rect::from_min_size(pos2(center_x - nw / 2.0, 0.0), vec2(nw, nh));
 
         if !shot {
             self.track_pointer(&ctx, panel, notch);
-            if let Some(v) = Self::ns_view(frame) {
+            if let Some(v) = view {
                 let ignore = !self.expanded && progress < 0.05;
                 if self.ignoring != Some(ignore) {
                     mac::set_ignores_mouse(v, ignore);

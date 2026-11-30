@@ -199,27 +199,46 @@ pub fn data_dir(screenshot: bool) -> PathBuf {
     let dir = if screenshot {
         std::env::temp_dir().join(format!("behenotch-shot-{}", std::process::id()))
     } else {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-        let base = PathBuf::from(home).join("Library/Application Support");
-        let prod = base.join("BeheNotch");
-        let old = base.join("Notch Desk");
-        if !prod.exists() && old.join("settings.json").exists() {
-            let _ = std::fs::rename(&old, &prod);
-        }
-        if crate::bundle::is_dev() {
-            // DEV keeps its own settings and history; it starts from the Applications copy's settings.
-            let dev = base.join("BeheNotch DEV");
-            if !dev.join("settings.json").exists() {
-                let _ = std::fs::create_dir_all(&dev);
-                let _ = std::fs::copy(prod.join("settings.json"), dev.join("settings.json"));
-            }
-            dev
-        } else {
-            prod
-        }
+        data_dir_in(&app_support(), crate::bundle::is_dev())
     };
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// `~/Library/Application Support` (tests: a fresh temporary folder, never the real one).
+fn app_support() -> PathBuf {
+    #[cfg(test)]
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        std::env::temp_dir().join(format!("behenotch-test-support-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+    }
+    #[cfg(not(test))]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        PathBuf::from(home).join("Library/Application Support")
+    }
+}
+
+/// The settings folder inside `base`: moves an old "Notch Desk" folder over, and gives the
+/// DEV copy its own folder that starts from the Applications copy's settings.
+pub fn data_dir_in(base: &std::path::Path, dev: bool) -> PathBuf {
+    let prod = base.join("BeheNotch");
+    let old = base.join("Notch Desk");
+    if !prod.exists() && old.join("settings.json").exists() {
+        let _ = std::fs::rename(&old, &prod);
+    }
+    if dev {
+        // DEV keeps its own settings and history; it starts from the Applications copy's settings.
+        let dev = base.join("BeheNotch DEV");
+        if !dev.join("settings.json").exists() {
+            let _ = std::fs::create_dir_all(&dev);
+            let _ = std::fs::copy(prod.join("settings.json"), dev.join("settings.json"));
+        }
+        dev
+    } else {
+        prod
+    }
 }
 
 pub fn load_settings(dir: &std::path::Path) -> Settings {
@@ -235,5 +254,107 @@ pub fn save_settings(dir: &std::path::Path, s: &Settings) {
         if std::fs::write(&tmp, t).is_ok() {
             let _ = std::fs::rename(tmp, dir.join("settings.json"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bn-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn tabs_parse_label_and_optional() {
+        for t in Tab::ALL {
+            assert!(!t.label().is_empty());
+            let name = format!("{t:?}");
+            assert_eq!(Tab::parse(&name), Some(t), "{name}");
+        }
+        for (alias, t) in [("home", Tab::Overview), ("MUSIC", Tab::Media), ("tasks", Tab::Todo), ("meteo", Tab::Weather), ("shots", Tab::Screenshots), ("alerts", Tab::Notifications), ("transcription", Tab::Transcribe)] {
+            assert_eq!(Tab::parse(alias), Some(t));
+        }
+        assert_eq!(Tab::parse("nope"), None);
+        assert!(!Tab::Overview.optional() && !Tab::Settings.optional());
+        assert!(Tab::Clipboard.optional() && Tab::Transcribe.optional());
+        assert_eq!(Tab::default(), Tab::Overview);
+    }
+
+    #[test]
+    fn defaults_and_keychain_only_fields() {
+        let _g = crate::mac::fake::serial();
+        let s = Settings::default();
+        assert_eq!((s.tab, s.language.as_str(), s.hover_delay, s.todo_tenant.as_str()), (Tab::Overview, "it-IT", 0.5, "common"));
+        assert!(s.tr_separate && s.tr_aec && s.tr_detect && s.media_enabled && s.clipboard_enabled);
+        assert_eq!(s.tr_rate_mic, crate::transcribe::config::RATE_PLAIN_PER_HOUR);
+        // The To Do registration is read (to migrate it) but never written to the file.
+        let mut s = s;
+        s.todo_client_id = "secret-id".into();
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(!text.contains("secret-id") && !text.contains("todo_client_id") && !text.contains("todo_tenant"));
+        let old: Settings = serde_json::from_str(r#"{"todo_client_id":"abc","accent":3}"#).unwrap();
+        assert_eq!((old.todo_client_id.as_str(), old.accent, old.opacity), ("abc", 3, 0.84), "missing fields take defaults");
+    }
+
+    #[test]
+    fn export_dir_from_the_environment() {
+        let _g = crate::mac::fake::serial();
+        let saved = std::env::var("BEHENOTCH_EXPORT_DIR").ok();
+        std::env::remove_var("BEHENOTCH_EXPORT_DIR");
+        assert_eq!(default_export_dir(), "");
+        std::env::set_var("BEHENOTCH_EXPORT_DIR", "  /data/notes  ");
+        assert_eq!(default_export_dir(), "/data/notes");
+        std::env::set_var("BEHENOTCH_EXPORT_DIR", "~/Vault/Transcripts");
+        let home = std::env::var("HOME").unwrap_or_default();
+        assert_eq!(default_export_dir(), PathBuf::from(home).join("Vault/Transcripts").to_string_lossy());
+        assert_eq!(Settings::default().tr_export_dir, default_export_dir());
+        match saved {
+            Some(v) => std::env::set_var("BEHENOTCH_EXPORT_DIR", v),
+            None => std::env::remove_var("BEHENOTCH_EXPORT_DIR"),
+        }
+    }
+
+    #[test]
+    fn settings_roundtrip_and_bad_files() {
+        let d = tmp("roundtrip");
+        assert_eq!(load_settings(&d).accent, 0, "no file: defaults");
+        let mut s = Settings { accent: 4, hidden_tabs: vec![Tab::Media], ..Default::default() };
+        s.tr_app_modes.insert("zoom".into(), 1);
+        save_settings(&d, &s);
+        assert!(!d.join("settings.json.tmp").exists());
+        let back = load_settings(&d);
+        assert_eq!((back.accent, back.hidden_tabs.clone(), back.tr_app_modes.get("zoom").copied()), (4, vec![Tab::Media], Some(1)));
+        std::fs::write(d.join("settings.json"), "{ not json").unwrap();
+        assert_eq!(load_settings(&d).accent, 0, "broken file: defaults");
+        // A folder that can't be written: nothing happens, no panic.
+        save_settings(&d.join("missing/deeper"), &s);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn data_folders() {
+        let base = tmp("support");
+        // Old "Notch Desk" folder moves to BeheNotch.
+        std::fs::create_dir_all(base.join("Notch Desk")).unwrap();
+        std::fs::write(base.join("Notch Desk/settings.json"), r#"{"accent":2}"#).unwrap();
+        let prod = data_dir_in(&base, false);
+        assert_eq!(prod, base.join("BeheNotch"));
+        assert!(prod.join("settings.json").exists() && !base.join("Notch Desk").exists());
+        // DEV starts from the Applications copy's settings, then keeps its own.
+        let dev = data_dir_in(&base, true);
+        assert_eq!(dev, base.join("BeheNotch DEV"));
+        assert_eq!(load_settings(&dev).accent, 2);
+        std::fs::write(dev.join("settings.json"), r#"{"accent":5}"#).unwrap();
+        assert_eq!(load_settings(&data_dir_in(&base, true)).accent, 5, "an existing DEV file is kept");
+        // The public entry points never use the real Application Support in tests.
+        let d = data_dir(false);
+        assert!(d.starts_with(std::env::temp_dir()) && d.is_dir());
+        let s = data_dir(true);
+        assert!(s.ends_with(format!("behenotch-shot-{}", std::process::id())) && s.is_dir());
+        let _ = std::fs::remove_dir_all(base);
     }
 }

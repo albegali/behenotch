@@ -103,8 +103,9 @@ Applications:
 open /Applications/BeheNotch.app
 ```
 
-You can also start `./target/release/behenotch` once and press **Install BeheNotch in
-Applications** in *Settings › General*.
+You can also start `./target/release/behenotch` once and press **Open the BeheNotch DEV
+app** in *Settings › General*; from the DEV copy, **Update BeheNotch in Applications**
+installs it in Applications.
 
 > [!TIP]
 > To start it automatically, turn on **Open BeheNotch at login** in *Settings › General*.
@@ -114,6 +115,25 @@ Applications** in *Settings › General*.
 Build the new version and run the same `--make-bundle` command, or use the DEV copy's
 **Update BeheNotch in Applications** button (see [Two copies: DEV and Applications](#two-copies-dev-and-applications)).
 Your settings, history and sign-ins are kept.
+
+### Signing (keep permissions across updates)
+
+macOS ties permissions (microphone, system audio, Full Disk Access, Automation) to the app's
+signature. BeheNotch signs itself with a certificate named **BeheNotch Local** when your
+Keychain has one; then macOS remembers the permissions from one build to the next. Without
+it the app is signed ad-hoc, a signature that changes with every build, and macOS asks again
+after each update.
+
+Create the certificate once (free, valid only on your Mac):
+
+1. Open *Keychain Access › Certificate Assistant › Create a Certificate…*
+2. Name: `BeheNotch Local`, Identity type: *Self-Signed Root*, Certificate type: *Code Signing*.
+3. Build the app again (`--make-bundle`, or **Update BeheNotch in Applications**) and give
+   the permissions one last time.
+
+Check it with `codesign -dr - /Applications/BeheNotch.app`: the requirement should say
+`certificate leaf`, not `cdhash`. To use another certificate set `BEHENOTCH_SIGN_IDENTITY`
+to its name (`-` forces ad-hoc).
 
 ## First run and permissions
 
@@ -151,8 +171,9 @@ Screenshots · Calendar · Transcribe · Notifications · Clipboard · Settings.
 
 While it runs you see each finished turn as
 `Speaker A · IT · 00:12:34 — text`, the turn being spoken in grey italics, and a
-**Jump to live** button if you scroll up. Click a speaker label to rename it (for example
-"Me"). **Copy text**, **Copy Markdown**, **Show file** and **Clear** are on the right.
+**Jump to live** button if you scroll up. Click a speaker label on a finished turn to rename
+that speaker (for example "Giulia"). **Copy** (plain text), **Markdown**, **File** (shows the
+transcript in Finder) and **Clear** (clears the view, the file stays) are on the right.
 With the panel closed, the latest line shows under the notch.
 
 It stops when you press **■ Stop**, after 5 minutes without speech (with a 30-second
@@ -265,10 +286,15 @@ Click the field first: BeheNotch takes keyboard focus on click. Then press <kbd>
 
 ```bash
 cargo build              # debug build
-cargo test               # unit tests (transcription protocol, turns, usage, audio, files…)
+cargo test               # ~135 tests, ~30 s: every module and every tab, headless (egui_kittest)
+cargo llvm-cov --summary-only   # coverage (cargo install cargo-llvm-cov; rustup component add llvm-tools-preview)
 cargo build --release    # optimised build
 ./target/debug/behenotch --screenshot shot.png --tab transcribe   # render one tab with sample data to a PNG
 ```
+
+Tests never touch the real Mac: under `cargo test`, `crate::mac` is the fake in
+`src/mac_fake.rs` (it records calls such as "open URL" or "write Keychain" instead of doing
+them), network code talks to a local test server, and settings go to a temporary folder.
 
 ### Two copies: DEV and Applications
 
@@ -288,6 +314,7 @@ src/
   calendar.rs  feed.rs  todo.rs  media.rs  weather.rs  shots.rs  clipboard.rs
   bundle.rs        app bundle, icon, DEV/Applications copies
   mac.rs           Rust wrappers for the native layer
+  mac_fake.rs      test double of mac.rs used by `cargo test` (no Keychain, clipboard, AppKit or other apps)
 native/
   bridge.m         window, EventKit, pasteboard, Keychain, notifications, Vision, ScreenCaptureKit
   audio.m          microphone, system-audio tap, mic users, sleep/lock, shortcut
@@ -296,7 +323,9 @@ docs/              logo, screenshots, transcription reference
 ```
 
 Command-line options: `--screenshot <file.png>`, `--tab <name>`, `--make-bundle <path>`,
-`--make-dev-bundle <path>`, `--export-logo <file.png>`.
+`--make-dev-bundle <path>`, `--export-logo <file.png>`, and `--diagnose-audio` (lists the
+recording devices and the microphone permission, records 4 s from both sides and prints
+sample counts and levels; add `--no-aec` to try without echo cancellation).
 
 ## Known limitations
 
@@ -305,7 +334,10 @@ Command-line options: `--screenshot <file.png>`, `--tab <name>`, `--make-bundle 
   store in the notification; otherwise BeheNotch opens the app.
 - Recent macOS versions only share "now playing" from Apple's apps; Spotify and Music are read directly.
 - Apple WeatherKit needs a paid Apple Developer key; Open-Meteo is used by default.
-- The app is ad-hoc signed: macOS may ask for permissions again after an update.
+- Without the *BeheNotch Local* certificate (see [Signing](#signing-keep-permissions-across-updates))
+  the app is ad-hoc signed, and macOS asks for permissions again after each update. The
+  certificate is self-signed: it is meant for your own Mac, not for giving the app to others
+  (that needs an Apple Developer ID and notarization).
 
 ## License
 

@@ -244,6 +244,13 @@ impl TranscriptStore {
         Ok(())
     }
 
+    /// Remove this session's files (nothing was recorded: the session never started).
+    pub fn discard(self) {
+        for p in [Some(&self.md), Some(&self.json), self.wav.as_ref()].into_iter().flatten() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
     pub fn finish(&mut self, duration_secs: f64) -> std::io::Result<()> {
         self.finished = Some((Local::now(), duration_secs));
         if let Some(f) = &mut self.wav_file {
@@ -260,6 +267,43 @@ mod tests {
 
     fn t(order: i64, speaker: &str, text: &str) -> FinalTurn {
         FinalTurn { key: (0, order), turn_order: order, source: crate::transcribe::model::Source::System, speaker: speaker.into(), language: Some("it".into()), language_confidence: Some(0.9), start_ms: order * 1000, end_ms: order * 1000 + 500, text: text.into() }
+    }
+
+    #[test]
+    fn gaps_unknown_speakers_and_repeated_turns() {
+        let dir = std::env::temp_dir().join(format!("bn-store-gaps-{}", std::process::id()));
+        let mut s = TranscriptStore::create(&dir, None, false).unwrap();
+        assert!(s.wav.is_none());
+        s.add_gap(0, 5.0);
+        let mut me = t(1, crate::transcribe::model::ME, "Io parlo.");
+        me.language = None;
+        s.append_turn(me.clone()).unwrap();
+        s.append_turn(t(2, "UNKNOWN", "Chi parla?")).unwrap();
+        // The same turn again replaces the earlier text.
+        me.text = "Io parlo ancora.".into();
+        s.append_turn(me).unwrap();
+        s.add_gap(9_000, 2.6);
+        s.add_session_id("sess-1");
+        s.remove_turn((9, 9)); // unknown: nothing changes
+        s.write_audio(&[1, 2]); // no audio file: ignored
+        s.finish(3.0).unwrap();
+        let md = std::fs::read_to_string(&s.md).unwrap();
+        let gap0 = md.find("audio gap at 00:00:00, 5 s").unwrap();
+        let mine = md.find("**Me** (–, 00:00:01): Io parlo ancora.").unwrap();
+        let unknown = md.find("**Speaker ?** (IT, 00:00:02)").unwrap();
+        let gap9 = md.find("audio gap at 00:00:09, 3 s").unwrap();
+        assert!(gap0 < mine && mine < unknown && unknown < gap9);
+        assert!(!md.contains("Calendar event") && !md.contains("Io parlo.\n"));
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&s.json).unwrap()).unwrap();
+        assert_eq!(v["session"]["provider_session_ids"][0], "sess-1");
+        assert_eq!(v["gaps"].as_array().unwrap().len(), 2);
+        assert_eq!(v["session"]["duration_seconds"], 3.0);
+        // A folder that can't be made, and an export that can't be written.
+        let file = dir.join("not-a-dir");
+        std::fs::write(&file, "x").unwrap();
+        assert!(TranscriptStore::create(&file.join("sub"), None, false).is_err());
+        assert!(s.export_to(&file.join("sub")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

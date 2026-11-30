@@ -34,7 +34,7 @@ pub mod config {
     pub const DEFAULT_MONTHLY_BUDGET: f64 = 15.0;
     /// Provider maximum session length is 3 hours; roll over to a new connection before.
     pub const MAX_SESSION_SECS: u64 = 3 * 3600;
-    pub const ROLLOVER_AFTER_SECS: u64 = 3 * 3600 - 10 * 60;
+    pub const ROLLOVER_AFTER_SECS: u64 = MAX_SESSION_SECS - 10 * 60;
     /// Audio kept in memory while reconnecting.
     pub const RECONNECT_BUFFER_SECS: usize = 60;
     /// Keychain account for the API key (never in settings files or logs).
@@ -64,5 +64,30 @@ pub fn log(msg: &str) {
             use std::io::Write;
             let _ = writeln!(f, "{line}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_lines_go_to_a_file_that_is_rotated() {
+        // The log file is set once per process; whichever test sets it first wins.
+        let dir = std::env::temp_dir().join(format!("bn-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        set_log_dir(&dir);
+        let p = LOG_FILE.get().unwrap().clone();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        log("first line");
+        assert!(std::fs::read_to_string(&p).unwrap().contains("first line"));
+        // Over 1 MB: the old log is kept aside and a new one starts.
+        std::fs::write(&p, vec![b'x'; 1_000_001]).unwrap();
+        log("after rotation");
+        let old = p.with_extension("log.old");
+        assert!(std::fs::metadata(&old).unwrap().len() > 1_000_000);
+        assert!(std::fs::read_to_string(&p).unwrap().contains("after rotation"));
+        let _ = std::fs::remove_file(old);
+        const { assert!(config::CHUNK_SAMPLES == 800 && config::ROLLOVER_AFTER_SECS < config::MAX_SESSION_SECS) };
     }
 }

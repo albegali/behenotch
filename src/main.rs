@@ -11,8 +11,20 @@ mod transcribe;
 mod ui;
 mod weather;
 
-fn main() -> eframe::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
+/// What the command line asks for.
+#[derive(Debug, PartialEq)]
+enum Command {
+    /// Run the notch (optionally rendering one frame to a PNG with sample data).
+    Run { screenshot: Option<std::path::PathBuf>, tab: Option<store::Tab> },
+    /// Build BeheNotch.app (icon included) at the given path and exit.
+    MakeBundle(std::path::PathBuf, bundle::Variant),
+    /// Save the app icon as a PNG (used for the README) and exit.
+    ExportLogo(String),
+    DiagnoseAudio,
+}
+
+/// Options are read left to right; the first one that does a job and exits wins.
+fn parse_args(args: &[String]) -> Command {
     let mut screenshot: Option<std::path::PathBuf> = None;
     let mut tab: Option<store::Tab> = None;
     let mut i = 1;
@@ -23,30 +35,11 @@ fn main() -> eframe::Result<()> {
                 i += 1;
             }
             "--make-bundle" | "--make-dev-bundle" if i + 1 < args.len() => {
-                // Build BeheNotch.app (icon included) at the given path and exit.
                 let v = if args[i] == "--make-dev-bundle" { bundle::Variant::Dev } else { bundle::Variant::Prod };
-                match bundle::make_bundle(std::path::Path::new(&args[i + 1]), v) {
-                    Ok(()) => std::process::exit(0),
-                    Err(e) => {
-                        eprintln!("{e}");
-                        std::process::exit(1);
-                    }
-                }
+                return Command::MakeBundle(args[i + 1].clone().into(), v);
             }
-            "--export-logo" if i + 1 < args.len() => {
-                // Save the app icon as a PNG (used for the README) and exit.
-                let ok = bundle::app_icon(512).save(&args[i + 1]).is_ok();
-                std::process::exit(if ok { 0 } else { 1 });
-            }
-            "--export-logo" if i + 1 < args.len() => {
-                // Save the app icon as a PNG (used for the README) and exit.
-                let ok = bundle::app_icon(512).save(&args[i + 1]).is_ok();
-                std::process::exit(if ok { 0 } else { 1 });
-            }
-            "--diagnose-audio" => {
-                transcribe::audio::diagnose();
-                std::process::exit(0);
-            }
+            "--export-logo" if i + 1 < args.len() => return Command::ExportLogo(args[i + 1].clone()),
+            "--diagnose-audio" => return Command::DiagnoseAudio,
             "--tab" if i + 1 < args.len() => {
                 tab = store::Tab::parse(&args[i + 1]);
                 i += 1;
@@ -55,6 +48,29 @@ fn main() -> eframe::Result<()> {
         }
         i += 1;
     }
+    Command::Run { screenshot, tab }
+}
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let (screenshot, tab) = match parse_args(&args) {
+        Command::Run { screenshot, tab } => (screenshot, tab),
+        Command::MakeBundle(path, v) => match bundle::make_bundle(&path, v) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        Command::ExportLogo(path) => {
+            let ok = bundle::app_icon(512).save(&path).is_ok();
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        Command::DiagnoseAudio => {
+            transcribe::audio::diagnose();
+            std::process::exit(0);
+        }
+    };
 
     let shot = screenshot.is_some();
     if !shot {
@@ -116,5 +132,31 @@ fn close_older_copies() {
         if old_notch_desk || is_prod == i_am_prod {
             let _ = std::process::Command::new("/bin/kill").arg(pid.to_string()).status();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        std::iter::once("behenotch").chain(a.iter().copied()).map(String::from).collect()
+    }
+
+    #[test]
+    fn command_line() {
+        assert_eq!(parse_args(&args(&[])), Command::Run { screenshot: None, tab: None });
+        assert_eq!(
+            parse_args(&args(&["--screenshot", "shot.png", "--tab", "Transcribe"])),
+            Command::Run { screenshot: Some("shot.png".into()), tab: Some(store::Tab::Transcribe) }
+        );
+        assert_eq!(parse_args(&args(&["--tab", "nope"])), Command::Run { screenshot: None, tab: None });
+        assert_eq!(parse_args(&args(&["--make-bundle", "/tmp/B.app"])), Command::MakeBundle("/tmp/B.app".into(), bundle::Variant::Prod));
+        assert_eq!(parse_args(&args(&["--tab", "todo", "--make-dev-bundle", "D.app"])), Command::MakeBundle("D.app".into(), bundle::Variant::Dev));
+        assert_eq!(parse_args(&args(&["--export-logo", "logo.png", "--diagnose-audio"])), Command::ExportLogo("logo.png".into()));
+        assert_eq!(parse_args(&args(&["--diagnose-audio"])), Command::DiagnoseAudio);
+        // A flag without its value is ignored.
+        assert_eq!(parse_args(&args(&["--screenshot"])), Command::Run { screenshot: None, tab: None });
+        assert_eq!(parse_args(&args(&["--unknown", "--make-bundle"])), Command::Run { screenshot: None, tab: None });
     }
 }

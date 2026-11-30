@@ -28,6 +28,11 @@ fn sky_label(s: Sky) -> &'static str {
     }
 }
 
+#[cfg(test)]
+pub(super) fn sky_label_for_tests(s: Sky) -> &'static str {
+    sky_label(s)
+}
+
 fn draw_sun(p: &Painter, c: Pos2, k: f32) {
     p.circle_filled(c, 5.0 * k, SUN);
     for i in 0..8 {
@@ -83,7 +88,7 @@ fn transport(ui: &egui::Ui, center: Pos2, playing: bool, big: f32, id: &str) -> 
     let p = ui.painter().clone();
     let mut out = None;
     let main = Rect::from_center_size(center, vec2(big, big));
-    let r = ui.interact(main, ui.id().with((id, "pp")), Sense::click()).on_hover_text(if playing { "Pause" } else { "Play" });
+    let r = ui.interact(main, ui.scope_id().with((id, "pp")), Sense::click()).on_hover_text(if playing { "Pause" } else { "Play" });
     p.circle_filled(center, big / 2.0, Color32::from_rgba_unmultiplied(20, 16, 13, 170));
     p.circle_stroke(center, big / 2.0 - 1.0, Stroke::new(1.6, if r.hovered() { CREAM } else { gold() }));
     if playing {
@@ -100,7 +105,7 @@ fn transport(ui: &egui::Ui, center: Pos2, playing: bool, big: f32, id: &str) -> 
     for (dir, next, label) in [(-1.0f32, false, "Previous"), (1.0, true, "Next")] {
         let c = center + vec2(dir * (big / 2.0 + 30.0), 0.0);
         let rr = Rect::from_center_size(c, vec2(32.0, 28.0));
-        let resp = ui.interact(rr, ui.id().with((id, label)), Sense::click()).on_hover_text(label);
+        let resp = ui.interact(rr, ui.scope_id().with((id, label)), Sense::click()).on_hover_text(label);
         let col = if resp.hovered() { CREAM } else { gold() };
         for k in [-5.0f32, 3.0] {
             let o = c + vec2(k * dir, 0.0);
@@ -259,7 +264,7 @@ impl NotchApp {
                     ui.painter().text(pos2(x, row.bottom() - 4.0), Align2::LEFT_BOTTOM, mmss(pos), FontId::proportional(11.0), DIM);
                     ui.painter().text(pos2(row.right() - 4.0, row.bottom() - 4.0), Align2::RIGHT_BOTTOM, mmss(t.duration), FontId::proportional(11.0), DIM);
                     let pp = Rect::from_center_size(pos2(row.right() - 20.0, row.top() + 20.0), vec2(34.0, 34.0));
-                    let resp = ui.interact(pp, ui.id().with("ov-pp"), Sense::click());
+                    let resp = ui.interact(pp, ui.scope_id().with("ov-pp"), Sense::click());
                     ui.painter().circle_stroke(pp.center(), 16.0, Stroke::new(1.5, if resp.hovered() { CREAM } else { gold() }));
                     if t.playing {
                         for dx in [-3.5, 3.5] {
@@ -392,7 +397,7 @@ impl NotchApp {
                     ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, when, FontId::proportional(12.5), gold());
                 }
                 None => {
-                    c.label(RichText::new("No more events today").size(13.0).color(DIM));
+                    c.add(egui::Label::new(RichText::new("No more events today").size(13.0).color(DIM)).selectable(false));
                 }
             }
             if resp.clicked() {
@@ -498,7 +503,7 @@ impl NotchApp {
         }
         let cx = pos2(row.left() + 16.0, row.center().y);
         let cr = Rect::from_center_size(cx, vec2(22.0, 22.0));
-        let cresp = ui.interact(cr, ui.id().with(("task", &t.id)), Sense::click()).on_hover_text(if t.done { "Mark as not done" } else { "Mark as done" });
+        let cresp = ui.interact(cr, ui.scope_id().with(("task", &t.id)), Sense::click()).on_hover_text(if t.done { "Mark as not done" } else { "Mark as done" });
         if t.done {
             ui.painter().circle_filled(cx, 9.5, gold());
             ui.painter().add(Shape::line(vec![cx + vec2(-4.0, 0.0), cx + vec2(-1.0, 3.0), cx + vec2(4.5, -3.0)], Stroke::new(1.8, ink())));
@@ -541,9 +546,9 @@ impl NotchApp {
     }
 
     pub(super) fn todo_tab(&mut self, ui: &mut egui::Ui) {
-        let (status, tasks, account, loading) = {
+        let (status, tasks, account, loading, notice) = {
             let t = self.todo.lock().unwrap();
-            (t.status.clone(), t.tasks.clone(), t.account.clone(), t.loading)
+            (t.status.clone(), t.tasks.clone(), t.account.clone(), t.loading, t.notice.clone())
         };
         let shot = self.screenshot.is_some();
         match status.clone() {
@@ -619,6 +624,9 @@ impl NotchApp {
                 ui.label(RichText::new(account.clone()).size(11.5).color(FAINT));
             });
         });
+        if let Some(n) = &notice {
+            ui.label(RichText::new(n).size(12.0).color(WARN));
+        }
         ui.add_space(10.0);
         let view = self.todo_view;
         let mut list: Vec<Task> = tasks
@@ -755,7 +763,9 @@ impl NotchApp {
             });
         });
         ui.add_space(10.0);
-        let thumbs: Vec<(PathBuf, (u32, u32, Vec<u8>))> = {
+        // Textures of pictures no longer listed are released.
+        self.shot_tex.retain(|p, _| shots.iter().any(|x| &x.path == p));
+        let thumbs: Vec<(PathBuf, crate::shots::Thumb)> = {
             let s = self.shots.state.lock().unwrap();
             shots.iter().filter(|x| !self.shot_tex.contains_key(&x.path)).filter_map(|x| s.thumbs.get(&x.path).map(|t| (x.path.clone(), t.clone()))).collect()
         };
@@ -809,7 +819,7 @@ impl NotchApp {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), th), Sense::hover());
                 for (i, s) in chunk.iter().enumerate() {
                     let r = Rect::from_min_size(pos2(row.left() + i as f32 * (tw + gap), row.top()), vec2(tw, th - 22.0));
-                    let resp = ui.interact(r, ui.id().with(("shot", &s.path)), Sense::hover());
+                    let resp = ui.interact(r, ui.scope_id().with(("shot", &s.path)), Sense::hover());
                     ui.painter().rect_filled(r, CornerRadius::same(10), card_fill());
                     if let Some(tex) = self.shot_tex.get(&s.path) {
                         let sz = tex.size_vec2();
@@ -831,7 +841,7 @@ impl NotchApp {
                                 1 => "Copy the picture",
                                 _ => "Read the text and copy it",
                             };
-                            let bresp = ui.interact(br, ui.id().with(("shot-act", &s.path, *act)), Sense::click()).on_hover_text(tip);
+                            let bresp = ui.interact(br, ui.scope_id().with(("shot-act", &s.path, *act)), Sense::click()).on_hover_text(tip);
                             ui.painter().rect_filled(br, CornerRadius::same(8), if bresp.hovered() { gold() } else { Color32::from_rgba_unmultiplied(255, 236, 214, 40) });
                             ui.painter().text(br.center(), Align2::CENTER_CENTER, *label, FontId::proportional(12.0), if bresp.hovered() { ink() } else { CREAM });
                             if bresp.clicked() && !shot_mode {
@@ -954,7 +964,6 @@ impl NotchApp {
 
     fn settings_general(&mut self, ui: &mut egui::Ui) {
         let shot = self.screenshot.is_some();
-        let col_w = (ui.available_width() - 12.0) / 2.0;
         let (changed, _) = self.two_columns(
             ui,
             |me, ui| {
@@ -991,11 +1000,9 @@ impl NotchApp {
                                 me.promote_confirm = Some(Instant::now());
                             }
                         }
-                        if !bundle::is_bundled() && !shot {
-                            if quiet_button(ui, "Open the BeheNotch DEV app (full permissions)").clicked() {
-                                if let Err(e) = bundle::open_dev_app() {
-                                    me.install_error = Some(e);
-                                }
+                        if !bundle::is_bundled() && !shot && quiet_button(ui, "Open the BeheNotch DEV app (full permissions)").clicked() {
+                            if let Err(e) = bundle::open_dev_app() {
+                                me.install_error = Some(e);
                             }
                         }
                         ui.label(
