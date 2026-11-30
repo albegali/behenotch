@@ -26,7 +26,6 @@ pub struct CalEvent {
     pub start: i64,
     pub end: i64,
     pub all_day: bool,
-    pub calendar: String,
     pub color: [u8; 3],
     pub location: String,
     pub meeting: Option<Meeting>,
@@ -44,7 +43,6 @@ struct RawEvent {
     start: f64,
     end: f64,
     all_day: bool,
-    calendar: String,
     color: String,
     location: String,
     url: String,
@@ -121,7 +119,6 @@ fn fetch() -> Vec<CalEvent> {
             start: r.start as i64,
             end: r.end as i64,
             all_day: r.all_day,
-            calendar: r.calendar,
             color: parse_hex(&r.color),
             location: r.location,
         })
@@ -139,7 +136,6 @@ pub fn sample_events() -> Vec<CalEvent> {
         start: day + h * 3600 + m * 60,
         end: day + h * 3600 + m * 60 + mins * 60,
         all_day: false,
-        calendar: "Work".into(),
         color,
         location: loc.into(),
         meeting: meet.map(|(s, u)| Meeting { service: s, url: u.into() }),
@@ -309,7 +305,7 @@ mod tests {
         assert_eq!(ids, vec!["a", "c", "b"], "by start; all-day first on a tie");
         assert_eq!(s.events[2].meeting.as_ref().unwrap().service, "Zoom");
         assert_eq!(s.events[0].color, [0, 0xFF, 0]);
-        assert_eq!((s.events[0].calendar.as_str(), s.events[0].location.as_str()), ("Home", "Beach"));
+        assert_eq!(s.events[0].location, "Beach");
         drop(s);
         // Broken JSON or no answer: an empty list, not a crash.
         fake::state().cal_json = Some("nonsense".into());

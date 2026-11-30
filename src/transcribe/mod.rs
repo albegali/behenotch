@@ -34,7 +34,7 @@ pub mod config {
     pub const DEFAULT_MONTHLY_BUDGET: f64 = 15.0;
     /// Provider maximum session length is 3 hours; roll over to a new connection before.
     pub const MAX_SESSION_SECS: u64 = 3 * 3600;
-    pub const ROLLOVER_AFTER_SECS: u64 = 3 * 3600 - 10 * 60;
+    pub const ROLLOVER_AFTER_SECS: u64 = MAX_SESSION_SECS - 10 * 60;
     /// Audio kept in memory while reconnecting.
     pub const RECONNECT_BUFFER_SECS: usize = 60;
     /// Keychain account for the API key (never in settings files or logs).

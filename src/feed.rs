@@ -40,7 +40,6 @@ pub struct FeedState {
     pub readable: Option<bool>,
     pub sample: bool,
     pub notifs: Vec<Notif>,
-    pub badges: HashMap<String, u32>,
     pub names: HashMap<String, String>,
     pub icons: HashMap<String, Vec<u8>>,
 }
@@ -52,6 +51,13 @@ fn db_paths() -> Vec<PathBuf> {
 
 #[cfg(not(test))]
 fn db_paths() -> Vec<PathBuf> {
+    // Found once: asking `getconf` every 5 s would start a process each time.
+    static P: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    P.get_or_init(find_db_paths).clone()
+}
+
+#[cfg(not(test))]
+fn find_db_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
         v.push(PathBuf::from(home).join("Library/Group Containers/group.com.apple.usernoted/db2/db"));
@@ -65,9 +71,31 @@ fn db_paths() -> Vec<PathBuf> {
     v
 }
 
-fn copy_db() -> Option<PathBuf> {
-    let tmp = std::env::temp_dir().join(format!("behenotch-db-{}", std::process::id()));
-    copy_db_into(&db_paths(), &tmp)
+/// Where this process copies the database (holds notification text: removed after each read).
+fn copy_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("{COPY_PREFIX}{}", std::process::id()))
+}
+
+const COPY_PREFIX: &str = "behenotch-db-";
+
+fn remove_old_copies_once() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        // Tests share the temp folder with other runs: only this process's copy is touched.
+        if cfg!(not(test)) {
+            remove_old_copies(&std::env::temp_dir());
+        }
+    });
+}
+
+/// Remove copies left by earlier runs (a crash, or versions that kept them).
+fn remove_old_copies(temp: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(temp) else { return };
+    for e in rd.flatten() {
+        if e.file_name().to_string_lossy().starts_with(COPY_PREFIX) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// Copy the first readable database (with its -wal and -shm files) into `tmp`.
@@ -282,7 +310,14 @@ pub fn perform(n: &Notif) {
 }
 
 fn read_notification_db() -> Option<Vec<Notif>> {
-    read_db(&copy_db()?)
+    read_from(&db_paths(), &copy_dir())
+}
+
+/// Copy the database into `tmp`, read it, and remove the copy.
+fn read_from(paths: &[PathBuf], tmp: &std::path::Path) -> Option<Vec<Notif>> {
+    let read = copy_db_into(paths, tmp).and_then(|db| read_db(&db));
+    let _ = std::fs::remove_dir_all(tmp);
+    read
 }
 
 /// Unread notifications from a copy of Notification Center's database.
@@ -338,33 +373,6 @@ fn read_db(path: &std::path::Path) -> Option<Vec<Notif>> {
     Some(out)
 }
 
-/// Dock badge number of a running app.
-pub fn badge(bundle: &str) -> u32 {
-    parse_badge(&status_label(bundle))
-}
-
-/// `lsappinfo info -only StatusLabel -app <bundle>` (tests answer from a table).
-#[cfg(not(test))]
-fn status_label(bundle: &str) -> String {
-    std::process::Command::new("/usr/bin/lsappinfo")
-        .args(["info", "-only", "StatusLabel", "-app", bundle])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default()
-}
-#[cfg(test)]
-fn status_label(bundle: &str) -> String {
-    tests::HOOKS.lock().unwrap().labels.get(bundle).cloned().unwrap_or_default()
-}
-
-/// The number in lsappinfo's `"StatusLabel"={ "label"="3" }` (0 when there is none).
-fn parse_badge(s: &str) -> u32 {
-    s.split("\"label\"=\"")
-        .nth(1)
-        .and_then(|r| r.split('"').next())
-        .and_then(|n| n.trim().parse().ok())
-        .unwrap_or(0)
-}
 
 pub const KNOWN: [(&str, &str); 6] = [
     ("com.microsoft.Outlook", "Outlook"),
@@ -404,19 +412,18 @@ pub fn start(ctx: egui::Context, screenshot: bool) -> Arc<Mutex<FeedState>> {
         s.readable = Some(true);
         s.sample = true;
         s.notifs = sample();
-        s.badges.insert("com.microsoft.teams2".into(), 3);
-        s.badges.insert("com.microsoft.Outlook".into(), 2);
         drop(s);
         return state;
     }
     let st = state.clone();
     std::thread::spawn(move || loop {
+        remove_old_copies_once();
         let read = read_notification_db();
         let (readable, notifs, sample) = match read {
             Some(n) => (true, n, false),
             None => (false, sample(), true),
         };
-        // Names, icons and badges for every app we show.
+        // Names and icons for every app we show (asked once per app).
         let mut bundles: Vec<String> = notifs.iter().map(|n| n.bundle.clone()).collect();
         bundles.extend(KNOWN.iter().map(|k| k.0.to_string()));
         bundles.sort();
@@ -427,7 +434,6 @@ pub fn start(ctx: egui::Context, screenshot: bool) -> Arc<Mutex<FeedState>> {
         };
         let mut new_names = Vec::new();
         let mut new_icons = Vec::new();
-        let mut badges = HashMap::new();
         for b in &bundles {
             if !known_names.contains(b) {
                 let name = mac::app_name(b).unwrap_or_else(|| {
@@ -440,17 +446,12 @@ pub fn start(ctx: egui::Context, screenshot: bool) -> Arc<Mutex<FeedState>> {
             if !known_icons.contains(b) {
                 new_icons.push((b.clone(), mac::app_icon_png(b, 64).unwrap_or_default()));
             }
-            let n = badge(b);
-            if n > 0 {
-                badges.insert(b.clone(), n);
-            }
         }
         {
             let mut s = st.lock().unwrap();
             s.readable = Some(readable);
             s.sample = sample;
             s.notifs = notifs;
-            s.badges = badges;
             s.names.extend(new_names);
             s.icons.extend(new_icons);
         }
@@ -469,7 +470,6 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct Hooks {
         pub db_paths: Vec<PathBuf>,
-        pub labels: HashMap<String, String>,
         pub commands: Vec<String>,
         pub commands_succeed: bool,
     }
@@ -571,13 +571,6 @@ pub(crate) mod tests {
         assert_eq!(get_str(&Dictionary::new(), "titl"), "");
     }
 
-    #[test]
-    fn badges() {
-        assert_eq!(parse_badge(r#""StatusLabel"={ "label"="3" }"#), 3);
-        assert_eq!(parse_badge(r#""StatusLabel"={ "label"="" }"#), 0);
-        assert_eq!(parse_badge(r#""StatusLabel"={ "label"="•" }"#), 0);
-        assert_eq!(parse_badge(""), 0);
-    }
 
     fn payload(title: &str, subtitle: &str, body: &str, extra: Option<&str>) -> Vec<u8> {
         let mut req = Dictionary::new();
@@ -699,7 +692,7 @@ pub(crate) mod tests {
         assert!(KNOWN.iter().any(|k| k.0 == "com.microsoft.Outlook"));
         let st = start(egui::Context::default(), true);
         let s = st.lock().unwrap();
-        assert!(s.sample && s.readable == Some(true) && s.badges["com.microsoft.teams2"] == 3);
+        assert!(s.sample && s.readable == Some(true) && s.notifs.len() == 7);
     }
 
     #[test]
@@ -711,7 +704,6 @@ pub(crate) mod tests {
         {
             let mut h = HOOKS.lock().unwrap();
             h.db_paths = vec![d.join("db")];
-            h.labels.insert("com.microsoft.teams2".into(), r#""StatusLabel"={ "label"="4" }"#.into());
         }
         {
             let mut f = fake::state();
@@ -733,7 +725,6 @@ pub(crate) mod tests {
         {
             let s = st.lock().unwrap();
             assert!(!s.sample);
-            assert_eq!(s.badges.get("com.microsoft.teams2"), Some(&4));
             assert_eq!(s.names["com.microsoft.teams2"], "Microsoft Teams");
             assert_eq!(s.names["com.apple.mail"], "Mail", "known name when the app can't be asked");
             assert_eq!(s.names["com.example.app"], "app", "else the last part of the bundle id");
@@ -744,5 +735,29 @@ pub(crate) mod tests {
         assert!(wait(&|s| s.readable == Some(false) && s.sample));
         *HOOKS.lock().unwrap() = Hooks::default();
         fake::reset();
+    }
+
+    #[test]
+    fn old_copies_are_removed() {
+        let temp = dir("old-copies");
+        for n in ["behenotch-db-1", "behenotch-db-22"] {
+            std::fs::create_dir_all(temp.join(n)).unwrap();
+            std::fs::write(temp.join(n).join("db"), b"x").unwrap();
+        }
+        std::fs::create_dir_all(temp.join("keep-me")).unwrap();
+        remove_old_copies(&temp);
+        let left: Vec<String> = std::fs::read_dir(&temp).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(left, vec!["keep-me".to_string()]);
+        remove_old_copies(&temp.join("missing"));
+        // A read leaves no copy behind (it holds notification text).
+        let src = dir("old-copies-src");
+        make_db(&src.join("db"));
+        let tmp = temp.join("behenotch-db-test");
+        assert_eq!(read_from(&[src.join("db")], &tmp).map(|n| n.len()), Some(3));
+        assert!(!tmp.exists());
+        assert_eq!(read_from(&[], &tmp).map(|n| n.len()), None);
+        assert!(!tmp.exists());
+        remove_old_copies_once();
+        assert!(copy_dir().ends_with(format!("behenotch-db-{}", std::process::id())));
     }
 }

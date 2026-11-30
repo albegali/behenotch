@@ -17,7 +17,6 @@ pub struct Geometry {
     pub screen_h: f64,
     pub notch_w: f32,
     pub notch_h: f32,
-    pub has_notch: bool,
 }
 
 pub enum Paste {
@@ -183,7 +182,6 @@ mod sys {
             screen_h: o[3],
             notch_w: o[4] as f32,
             notch_h: o[5] as f32,
-            has_notch: o[6] > 0.5,
         }
     }
 

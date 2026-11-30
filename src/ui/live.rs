@@ -482,7 +482,7 @@ impl NotchApp {
 
         // Messages
         let warn = Color32::from_rgb(235, 170, 90);
-        let mut msg_row = |ui: &mut egui::Ui, text: &str, color: Color32, actions: &mut dyn FnMut(&mut egui::Ui)| {
+        let msg_row = |ui: &mut egui::Ui, text: &str, color: Color32, actions: &mut dyn FnMut(&mut egui::Ui)| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(text).size(12.0).color(color));
                 actions(ui);
@@ -598,7 +598,7 @@ impl NotchApp {
             let at_bottom = out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - 8.0;
             if !at_bottom {
                 let pill = Rect::from_center_size(pos2(box_rect.center().x, box_rect.bottom() - 22.0), vec2(120.0, 26.0));
-                let r = ui.interact(pill, ui.id().with("jump-live"), Sense::click());
+                let r = ui.interact(pill, ui.scope_id().with("jump-live"), Sense::click());
                 ui.painter().rect_filled(pill, CornerRadius::same(13), gold());
                 ui.painter().text(pill.center(), Align2::CENTER_CENTER, "Jump to live ↓", FontId::proportional(12.0), ink());
                 if r.clicked() {

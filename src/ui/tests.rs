@@ -239,7 +239,6 @@ fn event(id: &str, title: &str, start: i64, mins: i64, all_day: bool, meeting: O
         start,
         end: start + mins * 60,
         all_day,
-        calendar: "Work".into(),
         color: [10, 132, 255],
         location: if meeting.is_none() { "Room 1".into() } else { String::new() },
         meeting: meeting.map(|(s, u)| CalMeeting { service: s, url: u.into() }),
@@ -286,9 +285,6 @@ fn small_helpers() {
     assert_eq!(ago(t - 7300), "2h");
     assert_eq!(ago(t - 3 * 86400), "3d");
     assert_eq!(hm(Local.with_ymd_and_hms(2026, 11, 30, 9, 5, 0).unwrap().timestamp()), "09:05");
-    assert_eq!(short_service("Microsoft Teams"), "Teams");
-    assert_eq!(short_service("Google Meet"), "Meet");
-    assert_eq!(short_service("Zoom"), "Zoom");
     let pts = cloud_outline(pos2(0.0, 0.0), 1.0);
     assert_eq!(pts.len(), 49 + 3);
     assert_eq!(pts.first(), pts.last());

@@ -143,7 +143,7 @@ use std::ffi::c_int;
 
 pub fn notch_geometry() -> Geometry {
     let o = state().geometry;
-    Geometry { screen_x: o[0], screen_y: o[1], screen_w: o[2], screen_h: o[3], notch_w: o[4] as f32, notch_h: o[5] as f32, has_notch: o[6] > 0.5 }
+    Geometry { screen_x: o[0], screen_y: o[1], screen_w: o[2], screen_h: o[3], notch_w: o[4] as f32, notch_h: o[5] as f32 }
 }
 
 pub fn attach_window(_view: *mut c_void, _w: f32, _h: f32, _screenshot: bool) -> bool {

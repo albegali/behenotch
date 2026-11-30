@@ -178,13 +178,6 @@ pub fn to_pcm16(samples: &[f32]) -> Vec<u8> {
     out
 }
 
-/// One 50 ms chunk ready to send: 800 samples → 1600 bytes.
-pub fn next_chunk(input: &mut dyn AudioInput) -> Vec<u8> {
-    let n = config::CHUNK_SAMPLES;
-    let (mic, sys) = input.pop(n);
-    to_pcm16(&mix(&mic, &sys, n))
-}
-
 /// Exactly `n` samples (padded with silence).
 pub fn pad(s: &[f32], n: usize) -> Vec<f32> {
     let mut v: Vec<f32> = s.iter().take(n).copied().collect();
@@ -239,12 +232,17 @@ mod tests {
         assert_eq!(config::SAMPLE_RATE, 16_000);
         assert_eq!(config::CHUNK_SAMPLES, 800);
         let mut f = Fake { mic: (0..1000).map(|_| 0.5).collect(), sys: VecDeque::new() };
-        let c = next_chunk(&mut f);
+        // The mixed stream, as the service builds it: both sides, mixed, then PCM16.
+        let mixed = |f: &mut Fake| {
+            let s = next_split(f, false);
+            to_pcm16(&mix(&s.mic, &s.sys, config::CHUNK_SAMPLES))
+        };
+        let c = mixed(&mut f);
         assert_eq!(c.len(), 1600);
         let first = i16::from_le_bytes([c[0], c[1]]);
         assert_eq!(first, (0.35f32 * 32767.0).round() as i16);
         // Only 200 samples were left: the rest of the chunk is silence, never shorter.
-        let c2 = next_chunk(&mut f);
+        let c2 = mixed(&mut f);
         assert_eq!(c2.len(), 1600);
         assert_eq!(i16::from_le_bytes([c2[1598], c2[1599]]), 0);
     }

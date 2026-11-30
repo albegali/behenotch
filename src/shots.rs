@@ -14,10 +14,12 @@ pub const RESCAN: Duration = Duration::from_secs(4);
 /// Pause between checks of the rescan flag (shorter in tests).
 const TICK: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 400 });
 
+/// A small picture for the panel: (width, height, RGBA).
+pub type Thumb = (u32, u32, Vec<u8>);
+
 #[derive(Clone, Debug)]
 pub struct Shot {
     pub path: PathBuf,
-    pub name: String,
     pub modified: i64,
 }
 
@@ -26,7 +28,7 @@ pub struct ShotsState {
     pub folder: PathBuf,
     pub shots: Vec<Shot>,
     /// Small pictures ready for the panel: path → (width, height, RGBA).
-    pub thumbs: std::collections::HashMap<PathBuf, (u32, u32, Vec<u8>)>,
+    pub thumbs: std::collections::HashMap<PathBuf, Thumb>,
     pub ocr: Option<(PathBuf, String)>,
     pub busy: Option<String>,
     pub message: Option<String>,
@@ -109,17 +111,17 @@ fn scan(folder: &Path) -> Vec<Shot> {
                     }
                     let m = e.metadata().ok()?.modified().ok()?;
                     let secs = m.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs() as i64;
-                    Some(Shot { path: e.path(), name, modified: secs })
+                    Some(Shot { path: e.path(), modified: secs })
                 })
                 .collect()
         })
         .unwrap_or_default();
-    v.sort_by(|a, b| b.modified.cmp(&a.modified));
+    v.sort_by_key(|s| std::cmp::Reverse(s.modified));
     v.truncate(SHOW);
     v
 }
 
-fn thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+fn thumb(path: &Path) -> Option<Thumb> {
     let img = image::open(path).ok()?.thumbnail(320, 200).to_rgba8();
     Some((img.width(), img.height(), img.into_raw()))
 }
@@ -133,10 +135,6 @@ pub struct Shots {
 impl Shots {
     pub fn set_folder(&self, f: &str) {
         *self.folder_override.lock().unwrap() = f.to_string();
-        *self.rescan.lock().unwrap() = true;
-    }
-
-    pub fn rescan(&self) {
         *self.rescan.lock().unwrap() = true;
     }
 
@@ -226,7 +224,7 @@ fn sample(dir: &Path) -> ShotsState {
             }
         }
         s.thumbs.insert(p.clone(), (w, h, px));
-        s.shots.push(Shot { path: p, name: format!("Screenshot {i}"), modified: now - 600 * i as i64 - 60 });
+        s.shots.push(Shot { path: p, modified: now - 600 * i as i64 - 60 });
     }
     s
 }
@@ -337,7 +335,7 @@ pub(crate) mod tests {
         std::fs::write(d.join("notes.txt"), b"x").unwrap();
         let v = scan(&d);
         assert_eq!(v.len(), SHOW);
-        assert_eq!(v[0].name, "Screenshot 13.png");
+        assert_eq!(v[0].path.file_name().unwrap(), "Screenshot 13.png");
         assert!(v.windows(2).all(|w| w[0].modified >= w[1].modified));
         assert!(scan(&d.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(d);
@@ -385,7 +383,7 @@ pub(crate) mod tests {
         let shots = start(ctx.clone(), false, &d, d.to_string_lossy().to_string());
         assert!(wait(|| shots.state.lock().unwrap().folder == d));
         write_png(&d.join("Screenshot one.png"));
-        shots.rescan();
+        *shots.rescan.lock().unwrap() = true;
         assert!(wait(|| {
             let s = shots.state.lock().unwrap();
             s.shots.len() == 1 && s.thumbs.contains_key(&d.join("Screenshot one.png"))
@@ -414,7 +412,7 @@ pub(crate) mod tests {
         }
         shots.capture(0, ctx.clone());
         assert!(wait(|| shots.state.lock().unwrap().message.as_deref() == Some("Screenshot saved")));
-        assert!(wait(|| shots.state.lock().unwrap().shots.iter().any(|s| s.name.starts_with("BeheNotch "))));
+        assert!(wait(|| shots.state.lock().unwrap().shots.iter().any(|s| s.path.file_name().unwrap().to_string_lossy().starts_with("BeheNotch "))));
         shots.state.lock().unwrap().message = None;
         HOOKS.lock().unwrap().capture_saves = false;
         // A second capture within the same second gets its own name, so a cancelled one
